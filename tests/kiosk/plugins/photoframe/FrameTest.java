@@ -138,13 +138,17 @@ public final class FrameTest {
     }
 
     static void readings() {
-        Readings r = Readings.from(snapshot("sunny", "temperature", 63.6), snapshot("13"));
-        check(r.condition.equals("sunny") && r.temperature == 64 && r.air == 13, "Readings");
+        Readings r = Readings.from(snapshot("sunny", "temperature", 63.6), snapshot("alert|Garage open"));
+        check(r.condition.equals("sunny") && r.temperature == 64 && r.status.equals("Garage open") && r.level.equals(Readings.ALERT), "Readings");
         r = Readings.from(snapshot("unavailable", "temperature", 63.6), snapshot("unknown"));
-        check(r.condition.isEmpty() && r.temperature == null && r.air == null, "Nothing shows without a reading");
-        check(Readings.from(null, snapshot("bad")).air == null, "A reading that is not a number");
+        check(r.condition.isEmpty() && r.temperature == null && r.status.isEmpty(), "Nothing shows without a reading");
+        r = Readings.from(null, snapshot("Alarm on", "level", "Good"));
+        check(r.status.equals("Alarm on") && r.level.equals(Readings.GOOD), "Level from an attribute");
+        for (String quiet : new String[] {"", "none", "OK", "alert|", "unknown"}) check(Readings.from(null, snapshot(quiet)).status.isEmpty(), "Quiet: " + quiet);
+        check(Readings.from(null, snapshot("odd|Hello")).level.equals(Readings.NOTE), "Unknown level");
+        check(Readings.from(null, snapshot("A very long message that would never fit here")).status.length() <= 28, "Long text is cut");
         check(Readings.problem("Weather", "weather.x", null).contains("waiting") && Readings.problem("Weather", "", null).isEmpty(), "Notes");
-        check(Overlay.airColor(50) != Overlay.airColor(51) && Overlay.airColor(300) != Overlay.airColor(301), "Air colors");
+        check(Overlay.badgeColor(Readings.ALERT) != Overlay.badgeColor(Readings.WARN), "Badge colors");
     }
 
     static long day(int y, int m, int d) { return Math.floorDiv(date(y, m, d, 0), DAY); }

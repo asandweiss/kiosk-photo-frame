@@ -15,9 +15,9 @@ public final class Preview {
         TimeZone zone = TimeZone.getTimeZone("America/Chicago");
         long now = 1798303200000L; // Sat Dec 26 2026, 10:40 in Chicago
         now += 0;
-        frame(assets, new File(out, "pair.png"), 1280, 800, true, now, zone, new Readings("partlycloudy", 64, 13), Arrays.asList("Nov 10, 2026", "Dec 24, 2026, Houston"));
-        frame(assets, new File(out, "bright-no-air.png"), 1280, 800, false, now, zone, new Readings("sunny", 101, null), Collections.singletonList("Jul 4, 1987, Phoenix"));
-        frame(assets, new File(out, "phone.png"), 600, 1066, false, now + 3600000L * 2, zone, new Readings("lightning-rainy", 78, 162), Collections.singletonList("Dec 24, 2026, Houston"));
+        frame(assets, new File(out, "pair.png"), 1280, 800, true, now, zone, new Readings("partlycloudy", 64, "Garage open", Readings.ALERT), Arrays.asList("Nov 10, 2026", "Dec 24, 2026, Houston"));
+        frame(assets, new File(out, "quiet.png"), 1280, 800, false, now, zone, new Readings("sunny", 101, "", Readings.NOTE), Collections.singletonList("Jul 4, 1987, Phoenix"));
+        frame(assets, new File(out, "phone.png"), 600, 1066, false, now + 3600000L * 2, zone, new Readings("lightning-rainy", 78, "Back door open", Readings.WARN), Collections.singletonList("Dec 24, 2026, Houston"));
         String[] sky = {"sunny", "clear-night", "partlycloudy", "cloudy", "rainy", "pouring", "snowy", "snowy-rainy", "hail", "lightning", "lightning-rainy", "fog", "windy", "exceptional"};
         BufferedImage sheet = new BufferedImage(1120, 100, BufferedImage.TYPE_INT_RGB);
         Graphics2D g = sheet.createGraphics(); g.setColor(new Color(0x5a7489)); g.fillRect(0, 0, 1120, 100);
