@@ -137,6 +137,8 @@ public class PhotoFramePlugin implements KioskPlugin {
     private ExecutorService loader;
     private ScheduledFuture<?> pending;
     private int generation;
+    /** A finger is on the photo, so no timer may start. */
+    private volatile boolean held;
     private final Object readingsLock = new Object();
     /** The newest snapshot of each Home Assistant entity being followed, null until one arrives. */
     private final Map<String, Map<String, Object>> followed = new LinkedHashMap<>();
@@ -176,10 +178,10 @@ public class PhotoFramePlugin implements KioskPlugin {
         worker = Executors.newSingleThreadScheduledExecutor(task -> thread(task, "photos"));
         loader = Executors.newSingleThreadExecutor(task -> thread(task, "album"));
         SlideView.Touch touch = new SlideView.Touch() {
-            @Override public void hold() { cancel(); }
-            @Override public void release() { resume(); }
-            @Override public void turned(Stage.Layer to) { swiped(() -> follow(to)); }
-            @Override public void turn(int side) { swiped(() -> run(side > 0 ? Step.TURN : Step.TURN_BACK, currentGeneration())); }
+            @Override public void hold() { held = true; cancel(); }
+            @Override public void release() { held = false; resume(); }
+            @Override public void turned(Stage.Layer to) { held = false; swiped(() -> follow(to)); }
+            @Override public void turn(int side) { held = false; swiped(() -> run(side > 0 ? Step.TURN : Step.TURN_BACK, currentGeneration())); }
             @Override public void close() { closeScreensaver(); }
         };
         host.publishScreensaverView(KEY, TITLE, new SlideView.Factory(stage, face(host, "regular.ttf"), face(host, "medium.ttf"), touch),
@@ -337,6 +339,8 @@ public class PhotoFramePlugin implements KioskPlugin {
     @Override
     public void stop() throws InterruptedException {
         stopped = true;
+        stopped = true;
+        held = false;
         cancel();
         http.abort();
         albumHttp.abort();
@@ -381,7 +385,7 @@ public class PhotoFramePlugin implements KioskPlugin {
     /** Starts the time per photo over. */
     private void resume() {
         Config c = config;
-        if (c != null && active && screenOn) schedule(c.intervalMs, Step.NEXT);
+        if (c != null && active && screenOn && !held) schedule(c.intervalMs, Step.NEXT);
     }
 
     private void swiped(Runnable work) {
@@ -408,7 +412,10 @@ public class PhotoFramePlugin implements KioskPlugin {
         publishStatus();
     }
 
-    private synchronized boolean latest(int mine) { return mine == generation; }
+    /** Starts the time for the next turn, unless something else was asked for since this one began. */
+    private synchronized void scheduleAfter(int mine, long delayMs) {
+        if (mine == generation) schedule(delayMs, Step.NEXT);
+    }
 
     /** Worker thread. One turn: show a photo, get the one after it ready, and check the album when it is time. */
     private void run(Step step, int mine) {
@@ -444,7 +451,7 @@ public class PhotoFramePlugin implements KioskPlugin {
             if (!stopped) {
                 publishStatus();
                 // A display that is off or showing something else waits, except to get its first photo.
-                if (latest(mine) && (active && screenOn || shown == null && !c.links.isEmpty() && !deck.photos().isEmpty())) schedule(again, Step.NEXT);
+                if (active && screenOn || shown == null && !c.links.isEmpty() && !deck.photos().isEmpty()) scheduleAfter(mine, again);
             }
         }
     }
