@@ -9,7 +9,7 @@ the way a smart display does.
 - Vertical photos side by side, from the same day when there are any
 - More photos from around today's date in past years
 - Photos saved on the display, so it keeps going when the internet does not
-- Swipe left and right through the photos. Tap to go to the dashboard
+- Photos follow your finger as you swipe left and right. Tap to go to the dashboard
 
 Needs Kiosk Satellite 2026.12.34 or later.
 
