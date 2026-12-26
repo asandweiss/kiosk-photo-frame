@@ -63,7 +63,7 @@ public class PhotoFramePlugin implements KioskPlugin {
         final int focus;
         final int clock;
         final String weather;
-        final String air;
+        final String house;
         final boolean dates;
         final boolean places;
 
@@ -84,7 +84,7 @@ public class PhotoFramePlugin implements KioskPlugin {
             focus = "Top".equals(keep) ? 0 : "Center".equals(keep) ? 50 : 30;
             clock = "Off".equals(text(s, "clock")) ? 0 : "24 hour".equals(text(s, "clock")) ? 24 : 12;
             weather = entity(s, "weatherEntity");
-            air = entity(s, "airEntity");
+            house = entity(s, "houseEntity");
             dates = !Boolean.FALSE.equals(s.get("showDate"));
             places = !Boolean.FALSE.equals(s.get("showPlace"));
         }
@@ -292,7 +292,7 @@ public class PhotoFramePlugin implements KioskPlugin {
         synchronized (readingsLock) {
             Set<String> wanted = new HashSet<>();
             if (!c.weather.isEmpty()) wanted.add(c.weather);
-            if (!c.air.isEmpty()) wanted.add(c.air);
+            if (!c.house.isEmpty()) wanted.add(c.house);
             for (String id : new ArrayList<>(followed.keySet())) {
                 if (wanted.contains(id)) continue;
                 followed.remove(id);
@@ -310,7 +310,7 @@ public class PhotoFramePlugin implements KioskPlugin {
     /** Caller holds readingsLock. */
     private void publishHud() {
         Config c = config;
-        stage.hud(new Stage.Hud(c.clock, Readings.from(followed.get(c.weather), followed.get(c.air))));
+        stage.hud(new Stage.Hud(c.clock, Readings.from(followed.get(c.weather), followed.get(c.house))));
     }
 
     /** Photos change only while they are on screen, not while another screensaver runs. */
@@ -729,7 +729,9 @@ public class PhotoFramePlugin implements KioskPlugin {
         text.append(albumError);
         synchronized (readingsLock) {
             text.append(Readings.problem("Weather", c.weather, followed.get(c.weather)));
-            text.append(Readings.problem("Air quality", c.air, followed.get(c.air)));
+            // An empty status is the usual, quiet state, so only a missing sensor is worth a word.
+            Map<String, Object> house = followed.get(c.house);
+            if (house != null && !"available".equals(house.get("status"))) text.append(Readings.problem("House status", c.house, house));
         }
         String line = text.length() > 900 ? text.substring(0, 900) : text.toString();
         if (line.equals(lastStatus)) return;

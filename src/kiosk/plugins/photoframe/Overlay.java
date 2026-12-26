@@ -54,21 +54,20 @@ final class Overlay {
             left += pen.measure(time, TIME * unit, false) + 3.8f * unit;
         }
         boolean weather = !readings.condition.isEmpty() || readings.temperature != null;
-        // The air quality badge stands under the temperature, or in its place when there is no weather.
-        float line = base - (readings.air != null ? 6f : 2.1f) * unit;
+        // The house badge stands under the temperature. An upright screen has no room beside the captions, so it goes on top.
+        boolean badge = !readings.status.isEmpty(), above = height > width;
+        float line = base - (badge && !above ? 6f : 2.1f) * unit;
         if (weather) {
             float x = left;
             if (Sky.draw(pen, readings.condition, x, line - 4.6f * unit, 5.8f * unit)) x += 6.7f * unit;
             if (readings.temperature != null) pen.text(readings.temperature + "\u00b0", x, line, 5 * unit, false, WHITE, shadow);
         }
-        if (readings.air != null) {
-            String air = readings.air + " AQI";
-            float size = 3.1f * unit, bottom = base + (weather ? 0.7f : -2) * unit, top = bottom - 4.9f * unit;
-            float wide = Math.max(13.2f * unit, pen.measure(air, size, true) + 3.6f * unit);
-            pen.pill(left, top, left + wide, bottom, 1.1f * unit, airColor(readings.air));
-            pen.text(air, left + (wide - pen.measure(air, size, true)) / 2, bottom - 1.35f * unit, size, true,
-                airText(readings.air), 0);
-        }
+        if (!badge) return;
+        float size = 3.1f * unit, wide = pen.measure(readings.status, size, true) + 3.6f * unit;
+        if (above) left = EDGE * unit;
+        float bottom = above ? base - (clock != 0 ? 19.5f : weather ? 9 : 0) * unit : base + (weather ? 0.7f : -2) * unit;
+        pen.pill(left, bottom - 4.9f * unit, left + wide, bottom, 1.1f * unit, badgeColor(readings.level));
+        pen.text(readings.status, left + 1.8f * unit, bottom - 1.4f * unit, size, true, readings.level.equals(Readings.WARN) ? 0xFF202124 : WHITE, 0);
     }
 
     /** The photos' own lines at the lower right, the left photo's on top. alpha fades them with the photos. */
@@ -82,11 +81,9 @@ final class Overlay {
         }
     }
 
-    /** The US EPA's colors for the air quality index. */
-    static int airColor(int index) {
-        return index <= 50 ? 0xFF4C9A2A : index <= 100 ? 0xFFF9D648 : index <= 150 ? 0xFFEF8533 : index <= 200 ? 0xFFD93025
-            : index <= 300 ? 0xFF8F3F97 : 0xFF7E0023;
+    /** Red needs someone now, amber is worth knowing, green is all well, and gray is only news. */
+    static int badgeColor(String level) {
+        return level.equals(Readings.ALERT) ? 0xFFD93025 : level.equals(Readings.WARN) ? 0xFFF9B938
+            : level.equals(Readings.GOOD) ? 0xFF3F8F3A : 0xCC3C4043;
     }
-
-    private static int airText(int index) { return index > 50 && index <= 150 ? 0xFF202124 : WHITE; }
 }

@@ -5,29 +5,45 @@ import java.util.Collections;
 import java.util.Locale;
 import java.util.Map;
 
-/** The outdoor weather and air quality, read from two Home Assistant entities. Immutable. */
+/** The outdoor weather and one line about the house, read from two Home Assistant entities. Immutable. */
 final class Readings {
-    static final Readings NONE = new Readings("", null, null);
+    static final String ALERT = "alert", WARN = "warn", GOOD = "good", NOTE = "note";
+    private static final int MAX_STATUS = 28;
+    static final Readings NONE = new Readings("", null, "", NOTE);
 
     /** Home Assistant's name for the weather, such as "partlycloudy", or empty. */
     final String condition;
     /** Whole degrees in Home Assistant's own unit, or null. */
     final Integer temperature;
-    /** The air quality index, or null. */
-    final Integer air;
+    /** What to say about the house, such as "Garage open", or empty for nothing. */
+    final String status;
+    /** How much it matters: {@link #ALERT}, {@link #WARN}, {@link #GOOD} or {@link #NOTE}. */
+    final String level;
 
-    Readings(String condition, Integer temperature, Integer air) {
+    Readings(String condition, Integer temperature, String status, String level) {
         this.condition = condition;
         this.temperature = temperature;
-        this.air = air;
+        this.status = status;
+        this.level = level;
     }
 
     /** From the latest snapshots Kiosk Satellite delivered, either of which may be null. */
-    static Readings from(Map<?, ?> weather, Map<?, ?> air) {
+    static Readings from(Map<?, ?> weather, Map<?, ?> house) {
         String condition = usable(weather) ? (String) weather.get("state") : "";
         Integer temperature = usable(weather) ? number(attributes(weather).get("temperature")) : null;
-        Integer index = usable(air) ? number(air.get("state")) : null;
-        return new Readings(condition, temperature, index != null && index >= 0 && index <= 999 ? index : null);
+        String status = usable(house) ? ((String) house.get("state")).trim() : "", level = NOTE;
+        if (usable(house) && attributes(house).get("level") instanceof String) level = (String) attributes(house).get("level");
+        // A sensor made in Home Assistant's own settings has no attributes of its own, so "alert|Garage open" works too.
+        int bar = status.indexOf('|');
+        if (bar >= 0) {
+            level = status.substring(0, bar).trim();
+            status = status.substring(bar + 1).trim();
+        }
+        String quiet = status.toLowerCase(Locale.ROOT);
+        if (quiet.equals("none") || quiet.equals("ok") || quiet.equals("clear")) status = "";
+        if (status.length() > MAX_STATUS) status = status.substring(0, MAX_STATUS - 1).trim() + "\u2026";
+        level = level.toLowerCase(Locale.ROOT);
+        return new Readings(condition, temperature, status, level.equals(ALERT) || level.equals(WARN) || level.equals(GOOD) ? level : NOTE);
     }
 
     /** What to say on the settings page when an entity gives nothing, or empty when it is fine or not chosen. */
