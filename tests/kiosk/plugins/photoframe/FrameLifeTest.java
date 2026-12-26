@@ -93,9 +93,9 @@ final class FrameLifeTest {
     }
 
     static void next(PhotoFramePlugin plugin, Screen screen, String command) throws Exception {
-        int before = screen.scenes.size();
+        Stage.Layer before = screen.last().current;
         plugin.execute(command, Collections.<String, Object>emptyMap());
-        FrameTest.await(() -> screen.scenes.size() > before, command + " changes the photo");
+        FrameTest.await(() -> screen.last().current != null && screen.last().current.slide != before.slide, command + " changes the photo");
     }
 
     static void run() throws Exception {
@@ -117,7 +117,9 @@ final class FrameLifeTest {
             Screen screen = new Screen();
             plugin.stage.attach(screen);
             FrameTest.await(() -> screen.last().current != null, "A photo shows: " + host.status);
+            int drawn = screen.scenes.size();
             plugin.stage.resized(1280, 800);
+            FrameTest.await(() -> screen.scenes.size() > drawn, "Drawn again for the new size");
             FrameTest.await(() -> host.status.startsWith("90 photos."), "Status: " + host.status);
             FrameTest.check(screen.last().current.captions.get(0).endsWith(", Houston"), "Caption: " + screen.last().current.captions);
             plugin.onEvent("ks.ha.entity.weather.home", FrameTest.snapshot("sunny", "temperature", 64));
