@@ -17,13 +17,16 @@ final class Stage {
         final int height;
         /** Fill its part of the screen, cropping the rest, rather than show whole over its blurred copy. */
         final boolean fill;
+        /** The photo as {@link Looks} compares it, or null when it could not be made. */
+        final byte[] look;
 
-        Picture(Bitmap bitmap, Bitmap blurred, int width, int height, boolean fill) {
+        Picture(Bitmap bitmap, Bitmap blurred, int width, int height, boolean fill, byte[] look) {
             this.bitmap = bitmap;
             this.blurred = blurred;
             this.width = width;
             this.height = height;
             this.fill = fill;
+            this.look = look;
         }
     }
 

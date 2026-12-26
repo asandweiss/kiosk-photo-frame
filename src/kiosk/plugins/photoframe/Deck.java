@@ -37,6 +37,8 @@ final class Deck {
     static final int TRAIL = 50;
     /** New photos come up within this many turns of being found, so the household sees them soon. */
     private static final int NEW_WITHIN = 60;
+    /** How far from the next in line a photo put back may go. */
+    private static final int BACK_WITHIN = 400;
     /** Photos of one moment, seconds apart, make a dull pair. */
     private static final long BURST_MS = 2 * 60_000L;
     /** Days before each month in a leap year. */
@@ -116,6 +118,19 @@ final class Deck {
         Album.Photo second = pairTall == null ? null : partner(first, pairTall, usable);
         if (second != null) take(second);
         return new Slide(first, second);
+    }
+
+    /** Another partner for a photo whose first one will not do. Null when it should show alone. */
+    Album.Photo another(Album.Photo first, boolean pairTall, Predicate<Album.Photo> usable) {
+        Album.Photo second = partner(first, pairTall, usable);
+        if (second != null) take(second);
+        return second;
+    }
+
+    /** Puts back a photo that was drawn but not shown, to come up some other time this round. */
+    void giveBack(Album.Photo photo) {
+        shownToday.remove(photo.id);
+        round.add(round.size() - random.nextInt(Math.min(BACK_WITHIN, round.size()) + 1), photo);
     }
 
     /**

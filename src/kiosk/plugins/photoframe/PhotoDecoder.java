@@ -25,10 +25,33 @@ final class PhotoDecoder implements Stage.Decoder {
                 blurred = Bitmap.createScaledBitmap(quarter, Math.max(1, width / BLUR_DIVISOR), Math.max(1, height / BLUR_DIVISOR), true);
                 if (quarter != blurred && quarter != bitmap) quarter.recycle();
             }
-            return new Stage.Picture(bitmap, blurred, width, height, fill);
+            return new Stage.Picture(bitmap, blurred, width, height, fill, look(bitmap));
         } catch (OutOfMemoryError tooLarge) {
             throw new IOException("Not enough memory to show that photo");
         }
+    }
+
+    /** A tiny gray copy, halved step by step so that every pixel counts. */
+    private static byte[] look(Bitmap bitmap) {
+        Bitmap small = bitmap;
+        while (true) {
+            int width = Math.max(Looks.SIDE, small.getWidth() / 2), height = Math.max(Looks.SIDE, small.getHeight() / 2);
+            if (width < Looks.SIDE * 2) width = Looks.SIDE;
+            if (height < Looks.SIDE * 2) height = Looks.SIDE;
+            if (width == small.getWidth() && height == small.getHeight()) break;
+            Bitmap next = Bitmap.createScaledBitmap(small, width, height, true);
+            if (small != bitmap && small != next) small.recycle();
+            small = next;
+        }
+        int[] pixels = new int[Looks.SIDE * Looks.SIDE];
+        small.getPixels(pixels, 0, Looks.SIDE, 0, 0, Looks.SIDE, Looks.SIDE);
+        if (small != bitmap) small.recycle();
+        byte[] look = new byte[pixels.length];
+        for (int i = 0; i < look.length; i++) {
+            int p = pixels[i];
+            look[i] = (byte) (((p >> 16 & 255) * 77 + (p >> 8 & 255) * 151 + (p & 255) * 28) >> 8);
+        }
+        return look;
     }
 
     /** The photo upright, fitted within maxWidth x maxHeight and never enlarged. */

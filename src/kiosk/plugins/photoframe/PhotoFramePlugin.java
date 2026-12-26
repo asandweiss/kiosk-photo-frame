@@ -24,6 +24,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import me.jxl.kiosk.plugins.KioskPlugin;
 import me.jxl.kiosk.plugins.PluginHost;
@@ -45,6 +46,8 @@ public class PhotoFramePlugin implements KioskPlugin {
     private static final long MINUTE = 60_000L;
     /** After a failed download, only saved photos show for this long before the internet is tried again. */
     static final long OFFLINE_MS = 2 * MINUTE;
+    /** Places and descriptions are asked for again after this long. */
+    static final long ASK_AGAIN_MS = 2 * 24 * 60 * MINUTE;
     private static final int MAX_IMAGE_BYTES = 12 * 1024 * 1024;
     private static final int MAX_SIDE = 2560;
     private static final String PROBLEM = " Problem: ";
@@ -69,6 +72,8 @@ public class PhotoFramePlugin implements KioskPlugin {
         final String house;
         final boolean dates;
         final boolean places;
+        final boolean occasions;
+        final String notes;
 
         Config(Map<String, Object> s) {
             StringBuilder joined = new StringBuilder();
@@ -90,6 +95,8 @@ public class PhotoFramePlugin implements KioskPlugin {
             house = entity(s, "houseEntity");
             dates = !Boolean.FALSE.equals(s.get("showDate"));
             places = !Boolean.FALSE.equals(s.get("showPlace"));
+            occasions = !Boolean.FALSE.equals(s.get("showEvents"));
+            notes = entity(s, "notesEntity");
         }
 
         private static long storage(String choice) {
@@ -159,6 +166,11 @@ public class PhotoFramePlugin implements KioskPlugin {
     /** Swipes waiting for the worker, which stops loading ahead to keep up with them. */
     private final AtomicInteger swipes = new AtomicInteger();
     private int failures;
+    private final Looks looks = new Looks();
+    /** Partners that would not do, and the photo they were tried with. */
+    private final Set<String> tried = new HashSet<>();
+    private String triedFor = "";
+    private volatile Notes notes = Notes.NONE;
     private String lastStatus;
 
     public PhotoFramePlugin() { this(new Http.Default(), new Http.Default(), new PhotoDecoder(), new Random()); }
@@ -291,6 +303,7 @@ public class PhotoFramePlugin implements KioskPlugin {
                 followed.put(id, payload);
                 publishHud();
             }
+            if (isNotes(event.substring(("ks." + ENTITY).length()))) readNotes();
             onWorker(this::publishStatus);
         }
     }
@@ -303,6 +316,10 @@ public class PhotoFramePlugin implements KioskPlugin {
             Set<String> wanted = new HashSet<>();
             if (!c.weather.isEmpty()) wanted.add(c.weather);
             if (!c.house.isEmpty()) wanted.add(c.house);
+            if (!c.notes.isEmpty()) {
+                wanted.add(c.notes);
+                for (int i = 1; i <= noteParts(followed.get(c.notes)); i++) wanted.add(c.notes + "_" + i);
+            }
             for (String id : new ArrayList<>(followed.keySet())) {
                 if (wanted.contains(id)) continue;
                 followed.remove(id);
@@ -315,6 +332,44 @@ public class PhotoFramePlugin implements KioskPlugin {
             }
             publishHud();
         }
+    }
+
+    private boolean isNotes(String id) {
+        Config c = config;
+        return c != null && !c.notes.isEmpty() && (id.equals(c.notes) || id.startsWith(c.notes + "_"));
+    }
+
+    private static int noteParts(Map<String, Object> snapshot) {
+        Object parts = snapshot != null && snapshot.get("attributes") instanceof Map ? ((Map<?, ?>) snapshot.get("attributes")).get("parts") : null;
+        return parts instanceof Number ? Math.max(0, Math.min(Notes.MAX_PARTS, ((Number) parts).intValue())) : 0;
+    }
+
+    /** Puts the household's list together once all of its sensors have arrived. The last good one stays meanwhile. */
+    private void readNotes() {
+        follow();
+        Config c = config;
+        List<String> data = new ArrayList<>();
+        Map<?, ?> main;
+        synchronized (readingsLock) {
+            Map<String, Object> first = followed.get(c.notes);
+            if (first == null || !"available".equals(first.get("status"))) return;
+            main = (Map<?, ?>) first.get("attributes");
+            for (int i = 1; i <= noteParts(first); i++) {
+                Map<String, Object> part = followed.get(c.notes + "_" + i);
+                Object text = part != null && part.get("attributes") instanceof Map ? ((Map<?, ?>) part.get("attributes")).get("data") : null;
+                // Parts from different versions of the list do not belong together.
+                if (!(text instanceof String) || !Notes.salt(main).equals(Notes.salt((Map<?, ?>) part.get("attributes")))) return;
+                data.add((String) text);
+            }
+        }
+        if (main == null) return;
+        Notes next = new Notes(main, data);
+        onWorker(() -> {
+            notes = next;
+            Config now = config;
+            if (shown != null) recaption(now);
+            publishStatus();
+        });
     }
 
     /** Caller holds readingsLock. */
@@ -567,10 +622,7 @@ public class PhotoFramePlugin implements KioskPlugin {
         loadedFor = size();
         if (step == Step.REDRAW && shown != null) {
             // Settings that change how it looks apply to the photos already loaded.
-            shown = shown.captions(captions(shown.slide, c));
-            for (Map.Entry<Deck.Slide, Stage.Layer> entry : loaded.entrySet()) entry.setValue(entry.getValue().captions(captions(entry.getKey(), c)));
-            loaded.put(shown.slide, shown);
-            stage.show(Stage.Scene.slide(null, shown, 0, 0, c.focus));
+            recaption(c);
             prepare(c);
             return;
         }
@@ -586,6 +638,15 @@ public class PhotoFramePlugin implements KioskPlugin {
         stage.show(Stage.Scene.slide(shown, next, now(), fade ? c.fadeMs : 0, c.focus));
         shown = next;
         prepare(c);
+    }
+
+    /** Writes the captions of the slides already loaded again. */
+    private void recaption(Config c) {
+        shown = shown.captions(captions(shown.slide, c));
+        for (Map.Entry<Deck.Slide, Stage.Layer> entry : loaded.entrySet()) entry.setValue(entry.getValue().captions(captions(entry.getKey(), c)));
+        loaded.put(shown.slide, shown);
+        stage.show(Stage.Scene.slide(null, shown, 0, 0, c.focus));
+        around();
     }
 
     /**
@@ -634,13 +695,21 @@ public class PhotoFramePlugin implements KioskPlugin {
     /** Loads a slide nobody has seen and puts it last in line, skipping photos that will not load. */
     private Stage.Layer fresh(Config c) throws IOException {
         IOException problem = null;
+        int repeats = 0;
         for (int attempt = 0; attempt < 6; attempt++) {
             if (stopped) throw new IOException("Stopping");
-            Deck.Slide slide = deck.draw(now(), TimeZone.getDefault(), c.share, c.days, c.pairs && known() ? wideScreen(c) : null,
-                photo -> !broken.contains(photo.id) && (!offline() || store.has(photo.id)));
+            Predicate<Album.Photo> usable = photo -> !broken.contains(photo.id) && (!offline() || store.has(photo.id));
+            Deck.Slide slide = deck.draw(now(), TimeZone.getDefault(), c.share, c.days, c.pairs && known() ? wideScreen(c) : null, usable);
             if (slide == null) break;
             try {
-                Stage.Layer layer = load(slide, c);
+                Stage.Layer layer = different(load(slide, c), usable, c);
+                // A near copy of a photo already shown is passed over, unless there seems to be nothing else.
+                if (layer.second == null && looks.repeats(layer.slide.first, layer.first.look) && repeats++ < 12) {
+                    attempt--;
+                    continue;
+                }
+                looks.add(layer.slide.first, layer.first.look);
+                if (layer.second != null) looks.add(layer.slide.second, layer.second.look);
                 deck.add(layer.slide);
                 loaded.put(layer.slide, layer);
                 return layer;
@@ -650,6 +719,34 @@ public class PhotoFramePlugin implements KioskPlugin {
         }
         if (offline()) throw new IOException("no internet, and no photos saved on this display yet");
         throw problem != null ? problem : new IOException("no photo could be loaded");
+    }
+
+    /** Swaps the partner in a pair of near copies for another, or shows one photo alone when no partner will do. */
+    private Stage.Layer different(Stage.Layer layer, Predicate<Album.Photo> usable, Config c) throws IOException {
+        for (int attempt = 0; layer.second != null && attempt < 5; attempt++) {
+            Album.Photo first = layer.slide.first, second = layer.slide.second;
+            boolean firstOld = looks.repeats(first, layer.first.look), secondOld = looks.repeats(second, layer.second.look);
+            boolean copy = Looks.copy(first, layer.first.look, second, layer.second.look);
+            if (!firstOld && !secondOld && !copy && !Looks.dull(first, layer.first.look, second, layer.second.look)) return layer;
+            Album.Photo keep = firstOld ? second : first, leave = firstOld ? first : second;
+            // Different enough to be worth showing, only not here.
+            if (!copy && !firstOld && !secondOld) deck.giveBack(leave);
+            // The one put back is the closest in time, so it would be picked again.
+            Set<String> tried = triedWith(keep.id, leave.id);
+            Album.Photo other = attempt == 4 ? null : deck.another(keep, !layer.stacked, photo -> !tried.contains(photo.id) && usable.test(photo));
+            layer = load(new Deck.Slide(keep, other), c);
+        }
+        triedFor = "";
+        return layer;
+    }
+
+    private Set<String> triedWith(String keep, String leave) {
+        if (!triedFor.equals(keep)) {
+            tried.clear();
+            triedFor = keep;
+        }
+        tried.add(leave);
+        return tried;
     }
 
     /** Loads a slide's photos. If one of a pair fails, the other shows alone. */
@@ -739,29 +836,37 @@ public class PhotoFramePlugin implements KioskPlugin {
         }
     }
 
-    /** One line for each photo, saying when and where it was taken. */
+    /** What the photos are of, who is in them, and when and where they were taken. */
     private List<String> captions(Deck.Slide slide, Config c) {
-        List<String> lines = new ArrayList<>();
+        List<String> events = new ArrayList<>(), details = new ArrayList<>();
+        Notes n = c.notes.isEmpty() ? Notes.NONE : notes;
         for (Album.Photo photo : slide.second == null ? Collections.singletonList(slide.first)
             : java.util.Arrays.asList(slide.first, slide.second)) {
-            String line = Overlay.caption(photo, c.dates, c.places ? city(photo) : "");
-            if (!line.isEmpty()) lines.add(line);
+            Places at = c.places || c.occasions ? about(photo) : new Places("", "");
+            String event = "";
+            if (c.occasions) {
+                event = !at.description.isEmpty() ? at.description : n.event(photo);
+                if (event.isEmpty() && n.dated(photo)) event = Holidays.on(photo.day());
+            }
+            events.add(event);
+            details.add(Overlay.caption(n.names(photo),
+                Overlay.caption(photo, c.dates && n.dated(photo), c.places ? Places.city(at.place) : "")));
         }
-        return lines;
+        return Overlay.lines(events, details);
     }
 
-    private String city(Album.Photo photo) {
-        String place = store.place(photo.id);
-        if (place == null) {
-            if (offline()) return "";
+    /** The place and description, asked for again every few days since they can be added or corrected in Google Photos. */
+    private Places about(Album.Photo photo) {
+        Places known = store.place(photo.id);
+        if ((known == null || Math.abs(now() - store.asked(photo.id)) > ASK_AGAIN_MS) && !offline()) {
             try {
-                place = Places.ask(http, photo);
-                store.place(photo.id, place);
+                store.place(photo.id, Places.ask(http, photo), now());
+                return store.place(photo.id);
             } catch (IOException | RuntimeException later) {
-                return "";
+                // What is known still stands.
             }
         }
-        return Places.city(place);
+        return known == null ? new Places("", "") : known;
     }
 
     private boolean known() { return stage.width() > 0 || screenWidth > 0 && screenHeight > 0; }
@@ -802,6 +907,7 @@ public class PhotoFramePlugin implements KioskPlugin {
             if (store != null && c.storage > 0) {
                 text.append(String.format(Locale.getDefault(), " %,d saved on this display (%,d MB).", store.count(), store.bytes() / (1024 * 1024)));
             }
+            if (!c.notes.isEmpty() && notes.size() > 0) text.append(String.format(Locale.getDefault(), " Names and events for %,d.", notes.size()));
             if (albumAt > 0 && albumError.isEmpty()) {
                 text.append(" Album checked at ").append(DateFormat.getTimeInstance(DateFormat.SHORT, Locale.getDefault()).format(new Date(albumAt))).append('.');
             }
@@ -810,6 +916,7 @@ public class PhotoFramePlugin implements KioskPlugin {
         text.append(albumError);
         synchronized (readingsLock) {
             text.append(Readings.problem("Weather", c.weather, followed.get(c.weather)));
+            text.append(Readings.problem("Names and events", c.notes, followed.get(c.notes)));
             // An empty status is the usual, quiet state, so only a missing sensor is worth a word.
             Map<String, Object> house = followed.get(c.house);
             if (house != null && !"available".equals(house.get("status"))) text.append(Readings.problem("House status", c.house, house));

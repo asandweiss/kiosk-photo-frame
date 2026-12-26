@@ -2,6 +2,7 @@
 package kiosk.plugins.photoframe;
 
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
@@ -13,7 +14,9 @@ import java.util.TimeZone;
  */
 final class Overlay {
     private static final int WHITE = 0xFFFFFFFF;
-    private static final float EDGE = 8.7f, TIME = 12.6f, DATE = 3.9f, CAPTION = 2.5f, CAPTION_STEP = 3.5f;
+    private static final float EDGE = 8.7f, TIME = 12.6f, DATE = 3.9f, CAPTION = 2.5f, CAPTION_STEP = 3.5f, EVENT = 3.3f, EVENT_STEP = 4.4f;
+    /** Starts a line that names an event, which stands larger above the photo's own line. */
+    static final String EVENT_LINE = "\u0001";
 
     private Overlay() {}
 
@@ -28,6 +31,28 @@ final class Overlay {
     static String caption(Album.Photo photo, boolean date, String city) {
         String when = date && photo.dated() ? format("MMM d, yyyy", photo.taken + photo.offset, TimeZone.getTimeZone("UTC")) : "";
         return when.isEmpty() || city.isEmpty() ? when + city : when + ", " + city;
+    }
+
+    /** "Ann and Bob \u00b7 Dec 24, 2026, Houston". Either part may be missing. */
+    static String caption(String names, String whenAndWhere) {
+        return names.isEmpty() || whenAndWhere.isEmpty() ? names + whenAndWhere : names + " \u00b7 " + whenAndWhere;
+    }
+
+    /** The lines for one photo, or two when their events and details are given in the same order, saying nothing twice. */
+    static List<String> lines(List<String> events, List<String> details) {
+        List<String> lines = new ArrayList<>();
+        String event = "";
+        for (int i = 0; i < details.size(); i++) {
+            if (!events.get(i).isEmpty() && !events.get(i).equals(event)) lines.add(EVENT_LINE + events.get(i));
+            // A photo without an event must not seem to belong to the one above, so it goes first.
+            if (i == 1 && events.get(1).isEmpty() && !event.isEmpty()) {
+                if (!details.get(1).isEmpty()) lines.add(0, details.get(1));
+                break;
+            }
+            event = events.get(i);
+            if (!details.get(i).isEmpty() && !(i == 1 && details.get(0).equals(details.get(1)) && events.get(0).equals(event))) lines.add(details.get(i));
+        }
+        return lines;
     }
 
     private static String format(String pattern, long when, TimeZone zone) {
@@ -73,12 +98,24 @@ final class Overlay {
     /** The photos' own lines at the lower right, the left photo's on top. alpha fades them with the photos. */
     static void captions(Pen pen, int width, int height, List<String> lines, int alpha) {
         float unit = Math.min(width, height) / 100f;
-        float baseline = height - EDGE * unit - CAPTION_STEP * unit * (lines.size() - 1);
-        for (String text : lines) {
-            float wide = pen.measure(text, CAPTION * unit, true);
-            pen.text(text, width - 8.2f * unit - wide, baseline, CAPTION * unit, true, alpha << 24 | 0xFFFFFF, 0.9f * unit);
-            baseline += CAPTION_STEP * unit;
+        // Beside the clock on a wide screen, and above it on an upright one, which has no room beside it.
+        boolean above = height > width;
+        float room = above ? width - 17 * unit : width - 80 * unit;
+        float baseline = height - (EDGE + (above ? 27 : 0)) * unit;
+        for (int i = lines.size() - 1; i >= 0; i--) {
+            boolean event = lines.get(i).startsWith(EVENT_LINE);
+            float size = (event ? EVENT : CAPTION) * unit;
+            String text = fit(pen, event ? lines.get(i).substring(EVENT_LINE.length()) : lines.get(i), size, room);
+            pen.text(text, width - 8.2f * unit - pen.measure(text, size, true), baseline, size, true, alpha << 24 | 0xFFFFFF, 0.9f * unit);
+            baseline -= (event ? EVENT_STEP + 0.6f : i > 0 && lines.get(i - 1).startsWith(EVENT_LINE) ? CAPTION_STEP + 0.3f : CAPTION_STEP) * unit;
         }
+    }
+
+    private static String fit(Pen pen, String text, float size, float room) {
+        if (pen.measure(text, size, true) <= room) return text;
+        int end = text.length();
+        while (end > 1 && pen.measure(text.substring(0, end).trim() + "\u2026", size, true) > room) end--;
+        return text.substring(0, end).trim() + "\u2026";
     }
 
     /** Red needs someone now, amber is worth knowing, green is all well, and gray is only news. */

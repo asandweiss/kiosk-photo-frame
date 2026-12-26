@@ -51,7 +51,9 @@ final class Store {
     private final File photos;
     /** By photo ID, the one shown longest ago first. */
     private final Map<String, Saved> saved = new LinkedHashMap<>(16, 0.75f, true);
-    private final Map<String, String> places = new HashMap<>();
+    private final Map<String, Places> places = new HashMap<>();
+    /** When each place was asked for. */
+    private final Map<String, Long> asked = new HashMap<>();
     private long total;
     private long limit;
 
@@ -74,9 +76,23 @@ final class Store {
                 } else file.delete();
             }
         }
-        for (String line : lines("places.txt")) {
-            int tab = line.indexOf('\t');
-            if (tab > 0) places.put(line.substring(0, tab), line.substring(tab + 1));
+        List<String> told = lines("places.txt");
+        for (String line : told) {
+            // Version 1.2 saved only the ID and the place.
+            String[] part = line.split("\t", -1);
+            if (part.length < 2 || part[0].isEmpty()) continue;
+            places.put(part[0], new Places(part[1], part.length > 2 ? part[2] : ""));
+            try {
+                asked.put(part[0], part.length > 3 ? Long.parseLong(part[3]) : 0L);
+            } catch (NumberFormatException damaged) {
+                asked.put(part[0], 0L);
+            }
+        }
+        // Each answer is added at the end, so the file is written anew once most of it is out of date.
+        if (told.size() > 2 * places.size() + 100) {
+            StringBuilder text = new StringBuilder();
+            for (Map.Entry<String, Places> entry : places.entrySet()) text.append(line(entry.getKey()));
+            replace(new File(folder, "places.txt"), text.toString().getBytes(StandardCharsets.UTF_8));
         }
     }
 
@@ -145,18 +161,32 @@ final class Store {
         }
     }
 
-    /** The place saved for a photo, empty when it has none, or null when nobody has asked yet. */
-    String place(String id) { return places.get(id); }
+    /** What is known about a photo's place, or null when nobody has asked yet. */
+    Places place(String id) { return places.get(id); }
 
-    void place(String id, String name) {
-        String clean = name.replaceAll("[\\p{Cntrl}]", " ").trim();
-        if (clean.equals(places.put(id, clean)) || folder == null || !Album.ID.matcher(id).matches()) return;
+    /** When the place was last asked for, or 0. */
+    long asked(String id) {
+        Long when = asked.get(id);
+        return when == null ? 0 : when;
+    }
+
+    private String line(String id) {
+        Places at = places.get(id);
+        return id + "\t" + at.place + "\t" + at.description + "\t" + asked(id) + "\n";
+    }
+
+    void place(String id, Places at, long now) {
+        places.put(id, new Places(clean(at.place), clean(at.description)));
+        asked.put(id, now);
+        if (folder == null || !Album.ID.matcher(id).matches()) return;
         try (OutputStream out = new FileOutputStream(new File(folder, "places.txt"), true)) {
-            out.write((id + "\t" + clean + "\n").getBytes(StandardCharsets.UTF_8));
+            out.write(line(id).getBytes(StandardCharsets.UTF_8));
         } catch (IOException full) {
             // Asked again after the next restart.
         }
     }
+
+    private static String clean(String text) { return text.replaceAll("[\\p{Cntrl}]", " ").trim(); }
 
     /** Saves the album list, marked with a fingerprint of the links rather than the links themselves. */
     void saveAlbum(String links, List<Album.Photo> album) {
