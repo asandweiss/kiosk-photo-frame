@@ -64,6 +64,10 @@ public final class FrameTest {
         swipingBack();
         newPhotos();
         fingers();
+        holidays();
+        notes();
+        looks();
+        lines();
         saving();
         FrameLifeTest.run();
         System.out.println("FrameTest passed");
@@ -112,8 +116,8 @@ public final class FrameTest {
         StringBuilder deep = new StringBuilder();
         for (int i = 0; i < 100_000; i++) deep.append('[');
         try { Json.parse(deep.toString()); throw new AssertionError("Too deep"); } catch (IllegalArgumentException expected) { }
-        check("Paris, France".equals(Places.parse("[[1,2,3,4,5,6,7,8,9,10,11,12,13,[null,null,[[null,[[\"Paris, France\",null,1]]]]]]]")), "Place read");
-        check(Places.parse("[[1]]").isEmpty() && Places.city("Houston, TX").equals("Houston"), "No place, and the city alone");
+        check("Paris, France".equals(Places.read("[[1,\"Our hike\",3,4,5,6,7,8,9,10,11,12,13,[null,null,[[null,[[\"Paris, France\",null,1]]]]]]]").place), "Place read");
+        check(Places.read("[[1]]").place.isEmpty() && Places.read("[[1,\"Our hike\"]]").description.equals("Our hike") && Places.city("Houston, TX").equals("Houston"), "No place, and the city alone");
     }
 
     static void words() {
@@ -152,12 +156,12 @@ public final class FrameTest {
         check(Overlay.badgeColor(Readings.ALERT) != Overlay.badgeColor(Readings.WARN), "Badge colors");
     }
 
-    static long day(int y, int m, int d) { return Math.floorDiv(date(y, m, d, 0), DAY); }
+    static long dayOf(int y, int m, int d) { return Math.floorDiv(date(y, m, d, 0), DAY); }
 
     static void apart() {
-        check(Deck.apart(day(1987, 12, 30), day(2026, 1, 2)) == 3, "Across New Year");
-        check(Deck.apart(day(1950, 12, 26), day(2026, 12, 26)) == 0, "Same day, other year");
-        check(Deck.apart(day(2024, 2, 28), day(2025, 3, 1)) <= 2 && Deck.apart(day(2025, 6, 1), day(2026, 12, 1)) == 183, "Others");
+        check(Deck.apart(dayOf(1987, 12, 30), dayOf(2026, 1, 2)) == 3, "Across New Year");
+        check(Deck.apart(dayOf(1950, 12, 26), dayOf(2026, 12, 26)) == 0, "Same day, other year");
+        check(Deck.apart(dayOf(2024, 2, 28), dayOf(2025, 3, 1)) <= 2 && Deck.apart(dayOf(2025, 6, 1), dayOf(2026, 12, 1)) == 183, "Others");
     }
 
     static void rounds() {
@@ -193,15 +197,15 @@ public final class FrameTest {
         Set<String> seen = new HashSet<>();
         for (int i = 0; i < 90; i++) {
             Deck.Slide s = deck.draw(now, UTC, 1 / 3.0, 7, null, p -> true);
-            if (s.first.day() % 1 == 0 && Deck.apart(s.first.day(), day(2026, 12, 26)) <= 7) near++;
+            if (s.first.day() % 1 == 0 && Deck.apart(s.first.day(), dayOf(2026, 12, 26)) <= 7) near++;
             check(seen.add(s.first.id), "No repeats while there are others");
         }
         check(near > 18 && near < 42, "About a third from around today: " + near);
         for (int i = 0; i < 400; i++) deck.draw(now, UTC, 1 / 3.0, 7, null, p -> true);
         near = 0;
-        for (int i = 0; i < 60; i++) if (Deck.apart(deck.draw(now, UTC, 1, 7, null, p -> true).first.day(), day(2026, 12, 26)) <= 7) near++;
+        for (int i = 0; i < 60; i++) if (Deck.apart(deck.draw(now, UTC, 1, 7, null, p -> true).first.day(), dayOf(2026, 12, 26)) <= 7) near++;
         check(near == 0, "Each at most once a day: " + near);
-        check(Deck.apart(deck.draw(now + DAY, UTC, 1, 7, null, p -> true).first.day(), day(2026, 12, 27)) <= 7, "Back the next day");
+        check(Deck.apart(deck.draw(now + DAY, UTC, 1, 7, null, p -> true).first.day(), dayOf(2026, 12, 27)) <= 7, "Back the next day");
     }
 
     static void pairs() {
@@ -255,6 +259,96 @@ public final class FrameTest {
         check(deck.peek(0) == last && deck.peek(-1) != before, "One taken out of the middle");
     }
 
+    static long epochDay(int y, int m, int d) {
+        Calendar c = new GregorianCalendar(TimeZone.getTimeZone("UTC"));
+        c.clear();
+        c.set(y, m - 1, d);
+        return Math.floorDiv(c.getTimeInMillis(), 86_400_000L);
+    }
+
+    static Album.Photo at(String id, long day, int hour, int width, int height) {
+        return new Album.Photo(id, "u", width, height, day * 86_400_000L + hour * 3_600_000L, 0, "");
+    }
+
+    static void holidays() {
+        Object[][] known = {{2026, 12, 25, "Christmas Day"}, {2026, 11, 26, "Thanksgiving"}, {2024, 11, 28, "Thanksgiving"}, {2026, 5, 10, "Mother's Day"},
+            {2026, 6, 21, "Father's Day"}, {2025, 4, 20, "Easter"}, {2024, 3, 31, "Easter"}, {2026, 7, 4, "Fourth of July"}, {2024, 10, 3, "Rosh Hashanah"},
+            {2026, 9, 12, "Rosh Hashanah"}, {2026, 9, 11, "Rosh Hashanah"}, {2026, 9, 21, "Yom Kippur"}, {2024, 4, 22, "Passover"}, {2024, 4, 23, "Passover"},
+            {2026, 4, 1, "Passover"}, {2024, 12, 26, "Hanukkah"}, {2024, 12, 25, "Christmas Day"}, {2023, 12, 7, "Hanukkah"}, {2023, 12, 15, "Hanukkah"},
+            {2023, 12, 16, ""}, {2026, 12, 4, "Hanukkah"}, {2026, 12, 12, "Hanukkah"}, {2026, 12, 13, ""}, {1994, 11, 27, "Hanukkah"}, {2013, 11, 29, "Hanukkah"},
+            {1994, 1, 1, ""}, {2025, 1, 1, "New Year's Day"}, {1998, 10, 31, "Halloween"}, {2026, 3, 9, ""}, {1965, 11, 25, "Thanksgiving"}};
+        for (Object[] k : known) {
+            String is = Holidays.on(epochDay((Integer) k[0], (Integer) k[1], (Integer) k[2]));
+            check(is.equals(k[3]), k[0] + "-" + k[1] + "-" + k[2] + " is " + is + ", not " + k[3]);
+        }
+    }
+
+    static void notes() {
+        Map<String, Object> main = new HashMap<>();
+        main.put("salt", 7);
+        main.put("people", Arrays.asList("Ann", "Bob", "Cat", "Dan", "Eve"));
+        main.put("groups", Arrays.asList(Arrays.asList(0, 1), Arrays.asList(0, 1, 2, 3, 4), Arrays.asList(3)));
+        main.put("events", Arrays.asList("Ann and Bob's Wedding", "Trip to Mars"));
+        main.put("days", Arrays.asList(Arrays.asList(epochDay(2026, 12, 20), epochDay(2026, 12, 30), -600, "Trip to the Beach")));
+        Notes empty = new Notes(main, Collections.<String>emptyList());
+        String digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        StringBuilder data = new StringBuilder();
+        int[][] rows = {{1, 1}, {2, 2050}, {3, 0}};
+        for (int i = 0; i < rows.length; i++) {
+            int key = empty.key("photo" + i), rest = rows[i][0] << 12 | rows[i][1];
+            for (int v : new int[] {key, rest}) for (int shift = 18; shift >= 0; shift -= 6) data.append(digits.charAt(v >> shift & 63));
+        }
+        Notes notes = new Notes(main, Collections.singletonList(data.toString()));
+        long d = epochDay(2026, 12, 23);
+        check(new Notes(Collections.singletonMap("salt", 4.0), Collections.<String>emptyList()).key("AF1QipTestPhoto_-9") == 1207528, "The same key as the list's maker");
+        check(notes.size() == 3 && notes.names(at("photo0", d, 9, 4, 3)).equals("Ann and Bob") && notes.event(at("photo0", d, 9, 4, 3)).equals("Ann and Bob's Wedding"), "First photo");
+        check(notes.names(at("photo1", d, 9, 4, 3)).equals("Ann, Bob, Cat and 2 others") && notes.event(at("photo1", d, 9, 4, 3)).equals("Trip to Mars"), "Many people");
+        check(!notes.dated(at("photo1", d, 9, 4, 3)) && notes.dated(at("photo0", d, 9, 4, 3)), "A wrong date stays hidden");
+        check(notes.names(at("photo2", d, 9, 4, 3)).equals("Dan") && notes.event(at("photo2", d, 9, 4, 3)).isEmpty(), "One person, no event");
+        Album.Photo beach = new Album.Photo("new", "u", 4, 3, d * 86_400_000L + 72_000_000L, -36_000_000, ""), home = new Album.Photo("new", "u", 4, 3, d * 86_400_000L + 72_000_000L, -21_600_000, "");
+        check(notes.event(beach).equals("Trip to the Beach") && notes.event(home).isEmpty() && notes.names(beach).isEmpty(), "A new photo by date and time zone");
+        check(new Notes(Collections.singletonMap("people", "x"), Arrays.asList("abc", "!!!!!!!!")).size() == 0, "Nonsense is left out");
+        check(Notes.join(Arrays.asList("A", "B", "C", "D")).equals("A, B, C and D"), "Four in full");
+    }
+
+    static byte[] look(int seed, int shift, int noise) {
+        Random random = new Random(seed), extra = new Random(seed + 1);
+        int[] waves = new int[6];
+        for (int i = 0; i < 6; i++) waves[i] = 1 + random.nextInt(5);
+        byte[] look = new byte[256];
+        for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) {
+            double v = 128 + 50 * Math.sin((x + shift) * waves[0] / 5.0 + waves[1]) + 50 * Math.cos(y * waves[2] / 5.0 + waves[3]) + extra.nextInt(noise + 1);
+            look[y * 16 + x] = (byte) Math.max(0, Math.min(255, v));
+        }
+        return look;
+    }
+
+    static void looks() {
+        long d = epochDay(2024, 3, 9);
+        Album.Photo a = at("a", d, 9, 3, 4), later = new Album.Photo("b", "u", 3, 4, a.taken + 5_000, 0, ""), scan = new Album.Photo("c", "u", 3, 4, a.taken, 0, ""),
+            year = at("d", d + 400, 9, 3, 4);
+        byte[] one = look(1, 0, 0), moved = look(1, 1, 4), other = look(9, 0, 0);
+        check(Looks.alike(one, one, 0) > 0.999 && Looks.alike(one, moved, 2) > 0.95 && Looks.alike(one, other, 2) < 0.6, "Alike: " + Looks.alike(one, moved, 2) + ", " + Looks.alike(one, other, 2));
+        check(Looks.dull(a, one, later, other), "Seconds apart");
+        check(!Looks.dull(a, one, scan, other) && Looks.dull(a, one, scan, moved), "Scans go by how they look");
+        check(Looks.copy(a, one, later, moved) && Looks.copy(a, one, year, one) && !Looks.copy(a, one, year, other), "Copies");
+        Looks looks = new Looks();
+        looks.add(a, one);
+        check(!looks.repeats(a, one) && looks.repeats(later, moved) && !looks.repeats(later, other) && !looks.repeats(later, null), "Remembered");
+    }
+
+    static void lines() {
+        String e = Overlay.EVENT_LINE;
+        List<String> none = Arrays.asList("", ""), same = Arrays.asList("W", "W");
+        check(Overlay.lines(same, Arrays.asList("x", "x")).equals(Arrays.asList(e + "W", "x")), "Said once");
+        check(Overlay.lines(same, Arrays.asList("x", "y")).equals(Arrays.asList(e + "W", "x", "y")), "One event, two photos");
+        check(Overlay.lines(none, Arrays.asList("x", "x")).equals(Arrays.asList("x")), "No event");
+        check(Overlay.lines(Arrays.asList("W", ""), Arrays.asList("x", "y")).equals(Arrays.asList("y", e + "W", "x")), "The one without an event goes first");
+        check(Overlay.lines(Arrays.asList("", "W"), Arrays.asList("x", "x")).equals(Arrays.asList("x", e + "W", "x")), "Second has the event");
+        check(Overlay.lines(Arrays.asList("W"), Arrays.asList("")).equals(Arrays.asList(e + "W")), "Event alone");
+        check(Overlay.caption("Ann", "Houston").equals("Ann \u00b7 Houston") && Overlay.caption("", "Houston").equals("Houston"), "Names first");
+    }
+
     static void fingers() {
         check(Swipe.side(-5) == 1 && Swipe.side(5) == -1 && Swipe.side(0) == 0, "Left is next, right is back");
         check(Swipe.release(-500, 0, 1200, 900) == 1 && Swipe.release(500, 0, 1200, 900) == -1, "A long slow drag turns");
@@ -296,13 +390,13 @@ public final class FrameTest {
             check(store.read(id("S1x"), 100, 50, false).length == 300 && store.read(id("S1x"), 200, 50, false) == null
                 && store.read(id("S1x"), 200, 50, true) != null, "Sizes");
             Thread.sleep(15);
-            store.place(id("S1x"), "Houston, TX\n");
+            store.place(id("S1x"), new Places("Houston, TX\n", ""), 5);
             store.saveAlbum(LINK, Arrays.asList(photo("S1x", 8, 6, date(1935, 1, 1, 0)), photo("S2x", 8, 6, Album.Photo.UNDATED)));
             new java.io.FileOutputStream(new File(dir, "photos/" + id("Cut") + ".9x9.photo.part")).close();
             store = new Store(dir);
             store.limit(1000);
             check(store.count() == 3 && new File(dir, "photos").list().length == 3, "Found again, without the cut download");
-            check("Houston, TX".equals(store.place(id("S1x"))) && store.place("other") == null, "Places too");
+            check("Houston, TX".equals(store.place(id("S1x")).place) && store.place("other") == null, "Places too");
             List<Album.Photo> album = store.loadAlbum(LINK);
             check(album.size() == 2 && album.get(0).taken == date(1935, 1, 1, 0) && !album.get(1).dated() && album.get(0).key.equals(KEY), "Album list");
             check(store.loadAlbum("other").isEmpty(), "Not for another link");

@@ -14,7 +14,7 @@ import me.jxl.kiosk.plugins.PluginHost;
 final class FrameLifeTest {
     private FrameLifeTest() {}
 
-    static final class Net implements Http {
+    static class Net implements Http {
         volatile boolean down;
         volatile int photoStatus = 200;
         volatile String[] items;
@@ -78,7 +78,7 @@ final class FrameLifeTest {
         static String ids(Stage.Scene s) { return s.current == null ? s.message : s.current.slide.first.id + (s.current.second == null ? "" : "+" + s.current.slide.second.id); }
     }
 
-    static final Stage.Decoder DECODER = (image, w, h, fill) -> new Stage.Picture(null, null, w, h, fill);
+    static final Stage.Decoder DECODER = (image, w, h, fill) -> new Stage.Picture(null, null, w, h, fill, null);
 
     static PhotoFramePlugin plugin(Net net, AtomicLong skip) {
         return new PhotoFramePlugin(net, net, DECODER, new Random(5)) { @Override long now() { return System.currentTimeMillis() + skip.get(); } };
@@ -98,7 +98,41 @@ final class FrameLifeTest {
         FrameTest.await(() -> screen.last().current != null && screen.last().current.slide != before.slide, command + " changes the photo");
     }
 
+    /** Every photo has a twin that looks the same. */
+    static void twins() throws Exception {
+        File dir = FrameTest.temp();
+        Net net = new Net() {
+            @Override public Response request(String url, String form, int max) throws IOException {
+                Response response = super.request(url, form, max);
+                java.util.regex.Matcher m = java.util.regex.Pattern.compile("N(\\d+)x").matcher(url);
+                return m.find() ? new Response(200, url, new byte[] {(byte) (Integer.parseInt(m.group(1)) / 2)}) : response;
+            }
+        };
+        String[] items = new String[80];
+        for (int i = 0; i < 80; i++) items[i] = FrameTest.item("N" + i + "x", 3000, 4000, FrameTest.date(2020 + i / 20, 3, 1 + i / 2 % 10, 5 + i % 2), "");
+        net.items = items;
+        Stage.Decoder decoder = (image, w, h, fill) -> new Stage.Picture(null, null, w, h, fill, FrameTest.look(image[0], 0, 0));
+        PhotoFramePlugin plugin = new PhotoFramePlugin(net, net, decoder, new Random(5));
+        Host host = new Host(dir);
+        plugin.start(host, settings());
+        Screen screen = new Screen();
+        plugin.stage.attach(screen);
+        plugin.stage.resized(1280, 800);
+        FrameTest.await(() -> screen.last().current != null && screen.last().current.second != null, "A pair shows");
+        Set<Integer> looks = new HashSet<>();
+        for (int i = 0; i < 14; i++) {
+            Deck.Slide slide = screen.last().current.slide;
+            for (Album.Photo photo : slide.second == null ? Arrays.asList(slide.first) : Arrays.asList(slide.first, slide.second)) {
+                java.util.regex.Matcher m = java.util.regex.Pattern.compile("N(\\d+)x").matcher(photo.url);
+                FrameTest.check(m.find() && looks.add(Integer.parseInt(m.group(1)) / 2), "A twin came up in turn " + i);
+            }
+            next(plugin, screen, "next");
+        }
+        plugin.stop();
+    }
+
     static void run() throws Exception {
+        twins();
         File dir = FrameTest.temp();
         try {
             Net net = new Net();
@@ -140,6 +174,32 @@ final class FrameLifeTest {
             FrameTest.check(pair && alone, "Pairs and single photos: " + seen);
             for (int i = 7; i >= 0; i--) { next(plugin, screen, "previous"); FrameTest.check(screen.ids().equals(seen.get(i)), "Back to the same slide"); }
             for (int i = 1; i <= 8; i++) { next(plugin, screen, "next"); FrameTest.check(screen.ids().equals(seen.get(i)), "And forward again"); }
+
+            // The household's list arrives in two parts, and the captions already on screen follow.
+            Map<String, Object> withNotes = settings();
+            withNotes.put("notesEntity", "sensor.notes");
+            plugin.configure(withNotes);
+            FrameTest.await(() -> host.events.contains("ha.entity.sensor.notes"), "Listens for the list");
+            Notes salted = new Notes(Collections.singletonMap("salt", 3), Collections.<String>emptyList());
+            StringBuilder rows = new StringBuilder();
+            for (int i = 0; i < 90; i++) for (int v : new int[] {salted.key(FrameTest.id("N" + i + "x")), 1 << 12 | 1}) for (int shift = 18; shift >= 0; shift -= 6)
+                rows.append("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".charAt(v >> shift & 63));
+            Map<String, Object> main = FrameTest.snapshot("90", "salt", 3);
+            @SuppressWarnings("unchecked") Map<String, Object> list = (Map<String, Object>) main.get("attributes");
+            list.put("parts", 1);
+            list.put("people", Arrays.asList("Ann", "Bob"));
+            list.put("groups", Arrays.asList(Arrays.asList(0, 1)));
+            list.put("events", Arrays.asList("Trip to Mars"));
+            plugin.onEvent("ks.ha.entity.sensor.notes", main);
+            FrameTest.await(() -> host.events.contains("ha.entity.sensor.notes_1"), "And for its other part");
+            FrameTest.check(!host.status.contains("Names and events for"), "Not before all of it is here");
+            Map<String, Object> part = FrameTest.snapshot("90", "data", rows.toString());
+            @SuppressWarnings("unchecked") Map<String, Object> partList = (Map<String, Object>) part.get("attributes");
+            partList.put("salt", 3);
+            plugin.onEvent("ks.ha.entity.sensor.notes_1", part);
+            FrameTest.await(() -> screen.last().current.captions.get(0).equals(Overlay.EVENT_LINE + "Trip to Mars"), "The event: " + screen.last().current.captions);
+            FrameTest.check(screen.last().current.captions.get(1).startsWith("Ann and Bob \u00b7 "), "The names: " + screen.last().current.captions);
+            FrameTest.await(() -> host.status.contains("Names and events for 90."), "Status: " + host.status);
 
             // A finger: the neighbors wait on both sides, and turning to one never fades.
             for (int i = 0; i < 6; i++) {
