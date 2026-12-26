@@ -69,7 +69,10 @@ final class FrameLifeTest {
         final List<Stage.Scene> scenes = new CopyOnWriteArrayList<>();
         volatile Stage.Hud hud;
         @Override public void show(Stage.Scene scene) { scenes.add(scene); }
+        volatile Stage.Around around = Stage.Around.NONE;
         @Override public void hud(Stage.Hud next) { hud = next; }
+        @Override public void around(Stage.Around next) { around = next; }
+        boolean ready() { Stage.Around a = around; return last().current != null && a.center != null && a.center.slide == last().current.slide && a.after != null; }
         Stage.Scene last() { return scenes.get(scenes.size() - 1); }
         String ids() { return ids(last()); }
         static String ids(Stage.Scene s) { return s.current == null ? s.message : s.current.slide.first.id + (s.current.second == null ? "" : "+" + s.current.slide.second.id); }
@@ -99,8 +102,8 @@ final class FrameLifeTest {
         File dir = FrameTest.temp();
         try {
             Net net = new Net();
-            String[] items = new String[24];
-            for (int i = 0; i < 24; i++) {
+            String[] items = new String[90];
+            for (int i = 0; i < 90; i++) {
                 boolean tall = i % 3 != 0;
                 items[i] = FrameTest.item("N" + i + "x", tall ? 3000 : 4000, tall ? 4000 : 3000, FrameTest.date(2020 + i / 6, 3, 1 + i % 6, i % 20), "");
             }
@@ -115,7 +118,7 @@ final class FrameLifeTest {
             plugin.stage.attach(screen);
             FrameTest.await(() -> screen.last().current != null, "A photo shows: " + host.status);
             plugin.stage.resized(1280, 800);
-            FrameTest.await(() -> host.status.startsWith("24 photos."), "Status: " + host.status);
+            FrameTest.await(() -> host.status.startsWith("90 photos."), "Status: " + host.status);
             FrameTest.check(screen.last().current.captions.get(0).endsWith(", Houston"), "Caption: " + screen.last().current.captions);
             plugin.onEvent("ks.ha.entity.weather.home", FrameTest.snapshot("sunny", "temperature", 64));
             FrameTest.check(screen.hud.clock == 12 && screen.hud.readings.temperature == 64, "Weather arrives");
@@ -136,6 +139,32 @@ final class FrameLifeTest {
             for (int i = 7; i >= 0; i--) { next(plugin, screen, "previous"); FrameTest.check(screen.ids().equals(seen.get(i)), "Back to the same slide"); }
             for (int i = 1; i <= 8; i++) { next(plugin, screen, "next"); FrameTest.check(screen.ids().equals(seen.get(i)), "And forward again"); }
 
+            // A finger: the neighbors wait on both sides, and turning to one never fades.
+            for (int i = 0; i < 6; i++) {
+                FrameTest.await(screen::ready, "The next photo waits");
+                Stage.Around around = screen.around;
+                int scenes = screen.scenes.size();
+                host.factory.touch.hold();
+                host.factory.touch.turned(around.after);
+                FrameTest.await(() -> screen.scenes.size() > scenes, "Turned");
+                FrameTest.check(screen.last().current.slide == around.after.slide && screen.last().fadeMs == 0, "To the photo beside it, without a fade");
+                FrameTest.await(() -> screen.ready() && screen.around.before != null, "Neighbors again");
+                FrameTest.check(screen.around.before.slide == around.center.slide, "The one before stays at hand");
+            }
+            Stage.Around here = screen.around;
+            int quick = screen.scenes.size();
+            host.factory.touch.turned(here.before);
+            FrameTest.await(() -> screen.scenes.size() > quick && screen.last().current.slide == here.before.slide, "And back");
+            host.factory.touch.turned(here.before);
+            Thread.sleep(50);
+            FrameTest.check(screen.last().current.slide == here.before.slide, "Told twice, turned once");
+            int asked = screen.scenes.size();
+            host.factory.touch.turn(1);
+            FrameTest.await(() -> screen.scenes.size() > asked && screen.last().fadeMs == 0 && screen.last().current.slide == here.center.slide, "Asked to turn, without a fade");
+            next(plugin, screen, "next");
+            FrameTest.check(screen.last().fadeMs == 1500, "Other changes fade");
+            FrameTest.await(screen::ready, "Settled");
+
             // Saved photos are not downloaded twice.
             int downloads = net.photos.size();
             FrameTest.check(new HashSet<>(net.photos).size() == downloads, "Nothing is downloaded twice");
@@ -151,7 +180,7 @@ final class FrameLifeTest {
             FrameTest.check(net.photos.size() == downloads, "No downloads while offline");
             net.down = false;
             skip.addAndGet(PhotoFramePlugin.OFFLINE_MS + 1);
-            for (int i = 0; i < 12; i++) next(plugin, screen, "next");
+            for (int i = 0; i < 40; i++) next(plugin, screen, "next");
             FrameTest.check(net.photos.size() > downloads, "Downloads again once it is back");
 
             // Turned upright: pairs of wide photos, one above the other.
@@ -177,11 +206,11 @@ final class FrameLifeTest {
             // The album is only checked when due, and photos taken out of it leave the display.
             int checks = net.albums.size();
             FrameTest.check(checks == 1, "Checked once so far: " + checks);
-            net.items = Arrays.copyOf(items, 20);
+            net.items = Arrays.copyOf(items, 70);
             skip.addAndGet(4 * 3_600_000L);
             next(plugin, screen, "next");
-            FrameTest.await(() -> host.status.startsWith("20 photos."), "Status: " + host.status);
-            for (String name : new File(dir, "photos").list()) for (int i = 20; i < 24; i++) FrameTest.check(!name.startsWith(FrameTest.id("N" + i + "x")), "Removed photo deleted");
+            FrameTest.await(() -> host.status.startsWith("70 photos."), "Status: " + host.status);
+            for (String name : new File(dir, "photos").list()) for (int i = 70; i < 90; i++) FrameTest.check(!name.startsWith(FrameTest.id("N" + i + "x")), "Removed photo deleted");
             plugin.stop();
             int scenes = screen.scenes.size();
             Thread.sleep(80);

@@ -63,6 +63,7 @@ public final class FrameTest {
         pairs();
         swipingBack();
         newPhotos();
+        fingers();
         saving();
         FrameLifeTest.run();
         System.out.println("FrameTest passed");
@@ -172,7 +173,8 @@ public final class FrameTest {
                 check(slide.second == null && seen.add(slide.first.id), "Each photo once a round");
                 check(!slide.first.id.equals(last), "Never twice in a row");
                 last = slide.first.id;
-                deck.shown(slide);
+                deck.add(slide);
+                deck.move(1);
             }
         }
         check(deck.draw(0, UTC, 0.33, 7, true, p -> false) == null, "Nothing usable");
@@ -240,13 +242,28 @@ public final class FrameTest {
         List<Deck.Slide> seen = new ArrayList<>();
         for (int i = 0; i < 60; i++) {
             Deck.Slide s = deck.draw(0, UTC, 0, 0, true, p -> true);
-            deck.shown(s);
+            deck.add(s);
+            deck.move(1);
             seen.add(s);
         }
-        for (int i = 58; i >= 10; i--) check(deck.back() == seen.get(i), "The same pair again, " + i);
-        check(deck.back() == null, "Fifty remembered");
-        for (int i = 11; i < 60; i++) check(deck.forward() == seen.get(i), "And forward");
-        check(deck.forward() == null, "Up to the newest");
+        for (int i = 58; i >= 9; i--) { deck.move(-1); check(deck.peek(0) == seen.get(i), "The same pair again, " + i); }
+        check(deck.peek(-1) == null, "Fifty remembered");
+        for (int i = 10; i < 60; i++) { deck.move(1); check(deck.peek(0) == seen.get(i), "And forward"); }
+        check(deck.peek(1) == null, "Up to the newest");
+        Deck.Slide last = deck.peek(0), before = deck.peek(-1);
+        deck.drop(before);
+        check(deck.peek(0) == last && deck.peek(-1) != before, "One taken out of the middle");
+    }
+
+    static void fingers() {
+        check(Swipe.side(-5) == 1 && Swipe.side(5) == -1 && Swipe.side(0) == 0, "Left is next, right is back");
+        check(Swipe.release(-500, 0, 1200, 900) == 1 && Swipe.release(500, 0, 1200, 900) == -1, "A long slow drag turns");
+        check(Swipe.release(-300, 0, 1200, 900) == 0, "A short slow one goes back");
+        check(Swipe.release(-60, -2000, 1200, 900) == 1 && Swipe.release(60, 2000, 1200, 900) == -1, "A flick turns");
+        check(Swipe.release(-700, 2000, 1200, 900) == 0, "Thrown back stays");
+        check(Swipe.follow(-321, true, 1200) == -321, "Exactly with the finger");
+        check(Math.abs(Swipe.follow(-300, false, 1200)) < 100, "Stiff when nothing waits");
+        check(Swipe.settle(1200, 0) <= 280 && Swipe.settle(5, 9000) >= 90, "Never slow, never a jump");
     }
 
     static void newPhotos() {
