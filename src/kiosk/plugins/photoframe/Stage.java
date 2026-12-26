@@ -74,6 +74,20 @@ final class Stage {
         }
     }
 
+    /** The slides on either side of one, ready to follow a finger. Either may be null while it loads. */
+    static final class Around {
+        static final Around NONE = new Around(null, null, null);
+        final Layer center;
+        final Layer before;
+        final Layer after;
+
+        Around(Layer center, Layer before, Layer after) {
+            this.center = center;
+            this.before = before;
+            this.after = after;
+        }
+    }
+
     /** The clock and readings. */
     static final class Hud {
         static final Hud NONE = new Hud(0, Readings.NONE);
@@ -95,11 +109,14 @@ final class Stage {
     interface Display {
         void show(Scene scene);
 
+        void around(Around around);
+
         void hud(Hud hud);
     }
 
     private final List<Display> displays = new CopyOnWriteArrayList<>();
     private volatile Scene scene = Scene.message("Loading photos...");
+    private volatile Around around = Around.NONE;
     private volatile Hud hud = Hud.NONE;
     private volatile int width;
     private volatile int height;
@@ -124,6 +141,11 @@ final class Stage {
         for (Display display : displays) display.show(next);
     }
 
+    synchronized void around(Around next) {
+        around = next;
+        for (Display display : displays) display.around(next);
+    }
+
     synchronized void hud(Hud next) {
         hud = next;
         for (Display display : displays) display.hud(next);
@@ -133,6 +155,7 @@ final class Stage {
         displays.add(display);
         display.hud(hud);
         display.show(scene);
+        display.around(around);
     }
 
     void detach(Display display) { displays.remove(display); }

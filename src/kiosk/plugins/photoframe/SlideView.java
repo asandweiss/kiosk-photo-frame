@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 package kiosk.plugins.photoframe;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.graphics.Canvas;
@@ -13,9 +16,11 @@ import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
-import android.view.GestureDetector;
 import android.view.MotionEvent;
+import android.view.VelocityTracker;
 import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.animation.DecelerateInterpolator;
 import java.util.List;
 import java.util.TimeZone;
 import me.jxl.kiosk.plugins.KsTheme;
@@ -26,9 +31,17 @@ import me.jxl.kiosk.plugins.OverlayFactory;
 final class SlideView extends View implements Stage.Display {
     /** What touching the photos does. Called on the main thread. */
     interface Touch {
-        void next();
+        /** A finger took hold of the photo, so it must not change by itself. */
+        void hold();
 
-        void previous();
+        /** The finger let go without turning. */
+        void release();
+
+        /** The view turned to this slide by itself and shows it already. */
+        void turned(Stage.Layer to);
+
+        /** Swiped towards a slide that is not ready: show it, without a fade, once it is. */
+        void turn(int side);
 
         void close();
     }
@@ -39,8 +52,21 @@ final class SlideView extends View implements Stage.Display {
     private final RectF rect = new RectF();
     private final CanvasPen pen;
     private final Stage stage;
-    private final GestureDetector gestures;
+    private final Touch touch;
+    private final int slop;
+    private final float flick;
     private Stage.Scene scene;
+    /** A scene that arrived while a finger held the photo. */
+    private Stage.Scene waiting;
+    private Stage.Around around = Stage.Around.NONE;
+    private VelocityTracker tracker;
+    private float downX, downY, grabX;
+    private long downAt;
+    private boolean pressed, dragging;
+    /** How far the photo is from its place, negative to the left. */
+    private float drag;
+    private ValueAnimator settling;
+    private int settlingTo;
     private Stage.Hud hud = Stage.Hud.NONE;
     private boolean visible;
     private boolean failed;
@@ -54,34 +80,136 @@ final class SlideView extends View implements Stage.Display {
         ColorMatrix darker = new ColorMatrix();
         darker.setScale(0.5f, 0.5f, 0.5f, 1f);
         blurPaint.setColorFilter(new ColorMatrixColorFilter(darker));
-        final float distance = 56 * context.getResources().getDisplayMetrics().density;
-        gestures = new GestureDetector(context, new GestureDetector.SimpleOnGestureListener() {
-            @Override public boolean onDown(MotionEvent event) { return true; }
-
-            @Override public boolean onSingleTapUp(MotionEvent event) {
-                touch.close();
-                return true;
-            }
-
-            @Override public boolean onFling(MotionEvent from, MotionEvent to, float velocityX, float velocityY) {
-                if (from == null || to == null) return false;
-                float dx = to.getX() - from.getX(), dy = to.getY() - from.getY();
-                if (Math.abs(dx) < distance || Math.abs(dx) < Math.abs(dy) * 1.5f) return false;
-                if (dx < 0) touch.next(); else touch.previous();
-                return true;
-            }
-        });
+        this.touch = touch;
+        ViewConfiguration rules = ViewConfiguration.get(context);
+        slop = rules.getScaledTouchSlop();
+        flick = 350 * context.getResources().getDisplayMetrics().density;
     }
 
+    /** The photo follows the finger, with its neighbor right beside it. A tap closes the screensaver. */
     @SuppressLint("ClickableViewAccessibility")
     @Override
-    public boolean onTouchEvent(MotionEvent event) { return gestures.onTouchEvent(event); }
+    public boolean onTouchEvent(MotionEvent event) {
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                // Catching a photo still gliding home finishes that turn, so quick swipes go on without a wait.
+                if (settling != null) settling.end();
+                pressed = true;
+                dragging = false;
+                downX = event.getX();
+                downY = event.getY();
+                downAt = event.getEventTime();
+                if (tracker != null) tracker.recycle();
+                tracker = VelocityTracker.obtain();
+                tracker.addMovement(event);
+                return true;
+            case MotionEvent.ACTION_POINTER_DOWN:
+            case MotionEvent.ACTION_POINTER_UP:
+                // A second finger ends the swipe rather than making the photo jump.
+                if (pressed) letGo(0);
+                pressed = false;
+                return true;
+            case MotionEvent.ACTION_MOVE:
+                if (!pressed) return true;
+                tracker.addMovement(event);
+                float dx = event.getX() - downX, dy = event.getY() - downY;
+                if (!dragging) {
+                    if (Math.abs(dx) < slop || Math.abs(dx) < Math.abs(dy)) return true;
+                    if (scene == null || scene.current == null) return true;
+                    dragging = true;
+                    grabX = event.getX();
+                    if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                    touch.hold();
+                }
+                float travel = event.getX() - grabX;
+                drag = Swipe.follow(travel, neighbor(Swipe.side(travel)) != null, getWidth());
+                postInvalidateOnAnimation();
+                return true;
+            case MotionEvent.ACTION_UP:
+                if (!pressed) return true;
+                pressed = false;
+                if (dragging) {
+                    tracker.addMovement(event);
+                    tracker.computeCurrentVelocity(1000);
+                    float velocity = tracker.getXVelocity();
+                    // How far the finger went counts, even when the photo could not follow.
+                    glide(Swipe.release(event.getX() - grabX, velocity, getWidth(), flick), velocity);
+                } else if (Math.abs(event.getX() - downX) < slop && Math.abs(event.getY() - downY) < slop
+                    && event.getEventTime() - downAt < 600) {
+                    touch.close();
+                }
+                return true;
+            case MotionEvent.ACTION_CANCEL:
+                if (pressed) letGo(0);
+                pressed = false;
+                return true;
+            default: return true;
+        }
+    }
+
+    private void letGo(float velocity) { if (dragging) glide(0, velocity); }
+
+    /** The slide waiting on one side of the photo on screen, or null. */
+    private Stage.Layer neighbor(int side) {
+        if (side == 0 || scene == null || scene.current == null || around.center == null || around.center.slide != scene.current.slide) return null;
+        return side > 0 ? around.after : around.before;
+    }
+
+    /** Moves the photo the rest of the way: to the neighbor on that side, or back to its place for 0. */
+    private void glide(int side, float velocity) {
+        dragging = false;
+        Stage.Layer to = neighbor(side);
+        if (side != 0 && to == null) touch.turn(side);
+        settlingTo = to == null ? 0 : side;
+        float target = -settlingTo * (getWidth() + gap());
+        ValueAnimator animator = ValueAnimator.ofFloat(drag, target);
+        animator.setDuration(Swipe.settle(target - drag, velocity));
+        animator.setInterpolator(new DecelerateInterpolator(1.6f));
+        animator.addUpdateListener(step -> {
+            drag = (Float) step.getAnimatedValue();
+            postInvalidateOnAnimation();
+        });
+        animator.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator done) {
+                if (settling != animator) return;
+                settling = null;
+                drag = 0;
+                if (settlingTo != 0) {
+                    // Show it at once. The worker follows and brings the next neighbors.
+                    Stage.Layer from = scene.current;
+                    scene = Stage.Scene.slide(null, to, 0, 0, scene.focus);
+                    around = settlingTo > 0 ? new Stage.Around(to, from, null) : new Stage.Around(to, null, from);
+                    waiting = null;
+                    touch.turned(to);
+                } else {
+                    if (waiting != null) scene = waiting;
+                    waiting = null;
+                    if (side == 0) touch.release();
+                }
+                invalidate();
+            }
+        });
+        settling = animator;
+        animator.start();
+    }
+
+    /** The space between two photos on the move. */
+    private float gap() { return Math.min(getWidth(), getHeight()) / 50f; }
 
     @Override
     public void show(Stage.Scene next) {
         post(() -> {
-            scene = next;
             failed = false;
+            if (dragging || settling != null) waiting = next;
+            else scene = next;
+            invalidate();
+        });
+    }
+
+    @Override
+    public void around(Stage.Around next) {
+        post(() -> {
+            around = next;
             invalidate();
         });
     }
@@ -112,6 +240,12 @@ final class SlideView extends View implements Stage.Display {
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
         visible = false;
+        if (settling != null) settling.end();
+        if (dragging) {
+            dragging = false;
+            drag = 0;
+            touch.release();
+        }
         removeCallbacks(minute);
     }
 
@@ -138,6 +272,14 @@ final class SlideView extends View implements Stage.Display {
         TimeZone zone = TimeZone.getDefault();
         if (current.current == null) {
             message(current.message, width, height);
+        } else if (drag != 0) {
+            Stage.Layer beside = neighbor(Swipe.side(drag));
+            moved(canvas, current.current, drag, current.focus, width, height);
+            float beyond = drag + Swipe.side(drag) * (width + gap());
+            if (beside != null) moved(canvas, beside, beyond, current.focus, width, height);
+            Overlay.shade(pen, width, height);
+            captions(canvas, current.current, drag, width, height);
+            if (beside != null) captions(canvas, beside, beyond, width, height);
         } else {
             double shown = current.previous == null || current.fadeMs <= 0 ? 1
                 : Math.max(0, Math.min(1, (now - current.fadeStart) / (double) current.fadeMs));
@@ -154,6 +296,21 @@ final class SlideView extends View implements Stage.Display {
         removeCallbacks(minute);
         if (visible && hud.clock != 0) postDelayed(minute, Overlay.untilNextMinute(now, zone) + 50);
         pen.canvas = null;
+    }
+
+    private void moved(Canvas canvas, Stage.Layer layer, float by, int focus, int width, int height) {
+        canvas.save();
+        canvas.translate(by, 0);
+        layer(canvas, layer, 255, focus, width, height);
+        canvas.restore();
+    }
+
+    /** The date and place belong to the photo, so they move along with it while the clock stays. */
+    private void captions(Canvas canvas, Stage.Layer layer, float by, int width, int height) {
+        canvas.save();
+        canvas.translate(by, 0);
+        Overlay.captions(pen, width, height, layer.captions, 255);
+        canvas.restore();
     }
 
     private void message(String text, int width, int height) {
@@ -291,7 +448,7 @@ final class SlideView extends View implements Stage.Display {
         final Stage stage;
         private final Typeface regular;
         private final Typeface medium;
-        private final Touch touch;
+        final Touch touch;
 
         /** The typefaces may be null, which uses Kiosk Satellite's own. */
         Factory(Stage stage, Typeface regular, Typeface medium, Touch touch) {

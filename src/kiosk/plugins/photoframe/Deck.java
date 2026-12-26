@@ -52,6 +52,7 @@ final class Deck {
     /** The day shownToday is about, and the day and window near was gathered for. */
     private long shownDay = Long.MIN_VALUE;
     private String nearFor = "";
+    /** Slides shown, the one on screen and the ones prepared to follow it. */
     private final List<Slide> trail = new ArrayList<>();
     private int at = -1;
 
@@ -106,7 +107,7 @@ final class Deck {
             round.clear();
             round.addAll(all);
             Collections.shuffle(round, random);
-            Slide before = at >= 0 && at < trail.size() ? trail.get(at) : null;
+            Slide before = trail.isEmpty() ? null : trail.get(trail.size() - 1);
             first = last(round, photo -> usable.test(photo) && (before == null || !before.holds(photo.id)));
             if (first == null) first = last(round, usable);
             if (first == null) return null;
@@ -192,17 +193,28 @@ final class Deck {
         return BEFORE[calendar.get(Calendar.MONTH)] + calendar.get(Calendar.DAY_OF_MONTH);
     }
 
-    /** Steps back, or null when there is nothing earlier. */
-    Slide back() { return at > 0 ? trail.get(--at) : null; }
+    /** The slide this many turns away: 0 is on screen, -1 the one before and 1 the next. Null when there is none. */
+    Slide peek(int turns) {
+        int index = at + turns;
+        return index >= 0 && index < trail.size() ? trail.get(index) : null;
+    }
 
-    /** Steps forward again after stepping back, or null when the newest slide is showing. */
-    Slide forward() { return at < trail.size() - 1 ? trail.get(++at) : null; }
+    /** Puts a new slide in line after the ones already waiting. */
+    void add(Slide slide) { trail.add(slide); }
 
-    /** Notes a new slide as the one on screen. */
-    void shown(Slide slide) {
-        trail.add(slide);
-        while (trail.size() > TRAIL) trail.remove(0);
-        at = trail.size() - 1;
+    /** Makes the slide this many turns away the one on screen. Older ones than {@link #TRAIL} are forgotten. */
+    void move(int turns) {
+        at = Math.max(-1, Math.min(trail.size() - 1, at + turns));
+        while (at > TRAIL) {
+            trail.remove(0);
+            at--;
+        }
+    }
+
+    /** Swaps in what really loaded, such as one photo of a pair whose other half is gone. */
+    void replace(Slide old, Slide now) {
+        int index = trail.indexOf(old);
+        if (index >= 0) trail.set(index, now);
     }
 
     /** Leaves out a slide that can no longer be shown. */

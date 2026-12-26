@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -22,6 +23,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 import me.jxl.kiosk.plugins.KioskPlugin;
 import me.jxl.kiosk.plugins.PluginHost;
@@ -47,7 +49,8 @@ public class PhotoFramePlugin implements KioskPlugin {
     private static final int MAX_SIDE = 2560;
     private static final String PROBLEM = " Problem: ";
 
-    private enum Step { NEXT, BACK, REDRAW }
+    /** What a turn does. The timed ones fade. After a swipe the photo simply appears, since the finger already moved it. */
+    private enum Step { NEXT, BACK, TURN, TURN_BACK, REDRAW }
 
     /** The settings, checked. */
     static final class Config {
@@ -148,8 +151,11 @@ public class PhotoFramePlugin implements KioskPlugin {
     private Set<String> broken = new HashSet<>();
     private long offlineUntil;
     private Stage.Layer shown;
-    private Stage.Layer ready;
-    private String readyFor;
+    /** The loaded slides around the one on screen, and the screen size they were loaded for. */
+    private final Map<Deck.Slide, Stage.Layer> loaded = new IdentityHashMap<>();
+    private String loadedFor = "";
+    /** Swipes waiting for the worker, which stops loading ahead to keep up with them. */
+    private final AtomicInteger swipes = new AtomicInteger();
     private int failures;
     private String lastStatus;
 
@@ -170,8 +176,10 @@ public class PhotoFramePlugin implements KioskPlugin {
         worker = Executors.newSingleThreadScheduledExecutor(task -> thread(task, "photos"));
         loader = Executors.newSingleThreadExecutor(task -> thread(task, "album"));
         SlideView.Touch touch = new SlideView.Touch() {
-            @Override public void next() { schedule(0, Step.NEXT); }
-            @Override public void previous() { schedule(0, Step.BACK); }
+            @Override public void hold() { cancel(); }
+            @Override public void release() { resume(); }
+            @Override public void turned(Stage.Layer to) { swiped(() -> follow(to)); }
+            @Override public void turn(int side) { swiped(() -> run(side > 0 ? Step.TURN : Step.TURN_BACK, currentGeneration())); }
             @Override public void close() { closeScreensaver(); }
         };
         host.publishScreensaverView(KEY, TITLE, new SlideView.Factory(stage, face(host, "regular.ttf"), face(host, "medium.ttf"), touch),
@@ -368,6 +376,38 @@ public class PhotoFramePlugin implements KioskPlugin {
         pending = null;
     }
 
+    private synchronized int currentGeneration() { return generation; }
+
+    /** Starts the time per photo over. */
+    private void resume() {
+        Config c = config;
+        if (c != null && active && screenOn) schedule(c.intervalMs, Step.NEXT);
+    }
+
+    private void swiped(Runnable work) {
+        swipes.incrementAndGet();
+        onWorker(() -> {
+            swipes.decrementAndGet();
+            work.run();
+        });
+    }
+
+    /** Worker thread. Catches up with a slide the view already turned to. */
+    private void follow(Stage.Layer to) {
+        Config c = config;
+        if (c == null) return;
+        int turns = deck.peek(1) == to.slide ? 1 : deck.peek(-1) == to.slide ? -1 : 0;
+        if (turns != 0) {
+            deck.move(turns);
+            shown = to;
+        }
+        // The timer may have turned at the same moment. Then what the worker has is right.
+        if (shown != null) stage.show(Stage.Scene.slide(null, shown, 0, 0, c.focus));
+        resume();
+        prepare(c);
+        publishStatus();
+    }
+
     private synchronized boolean latest(int mine) { return mine == generation; }
 
     /** Worker thread. One turn: show a photo, get the one after it ready, and check the album when it is time. */
@@ -397,7 +437,6 @@ public class PhotoFramePlugin implements KioskPlugin {
             failures = 0;
         } catch (IOException | RuntimeException | OutOfMemoryError | StackOverflowError problem) {
             if (stopped) return;
-            ready = null;
             albumError = PROBLEM + (problem.getMessage() == null ? problem.toString() : problem.getMessage()) + ".";
             if (shown == null) stage.show(Stage.Scene.message("Could not load photos. Trying again soon."));
             again = Math.min(30 * MINUTE, Math.max(c.intervalMs, (MINUTE / 2) << Math.min(failures++, 6)));
@@ -431,7 +470,8 @@ public class PhotoFramePlugin implements KioskPlugin {
         albumError = "";
         broken.clear();
         shown = null;
-        ready = null;
+        loaded.clear();
+        stage.around(Stage.Around.NONE);
     }
 
     /** Reads the album list on the other thread when it is due. */
@@ -491,8 +531,13 @@ public class PhotoFramePlugin implements KioskPlugin {
             Set<String> ids = new HashSet<>();
             for (Album.Photo photo : found) ids.add(photo.id);
             store.keepOnly(ids);
-            if (ready != null && gone(ready.slide, ids)) ready = null;
-            if (shown != null && gone(shown.slide, ids)) schedule(0, Step.NEXT);
+            for (int turns = 1; deck.peek(turns) != null; ) {
+                if (gone(deck.peek(turns), ids)) deck.drop(deck.peek(turns)); else turns++;
+            }
+            if (shown != null && gone(shown.slide, ids)) {
+                deck.drop(shown.slide);
+                schedule(0, Step.NEXT);
+            }
         }
         if (shown == null) schedule(0, Step.NEXT);
         publishStatus();
@@ -505,55 +550,81 @@ public class PhotoFramePlugin implements KioskPlugin {
     private boolean offline() { return now() < offlineUntil; }
 
     private void show(Step step, Config c) throws IOException {
-        String size = size();
         boolean turned = shown != null && shown.second != null && (shown.stacked == wideScreen(c) || !c.pairs);
-        if (step == Step.REDRAW && shown != null && !turned) {
-            // Settings that change how it looks apply to the photo already on screen.
+        if (turned) {
+            // Pairs made for the other orientation make no sense any more.
+            deck.forgetTrail();
+            loaded.clear();
+            step = Step.TURN;
+        } else if (!size().equals(loadedFor)) loaded.clear();
+        loadedFor = size();
+        if (step == Step.REDRAW && shown != null) {
+            // Settings that change how it looks apply to the photos already loaded.
             shown = shown.captions(captions(shown.slide, c));
+            for (Map.Entry<Deck.Slide, Stage.Layer> entry : loaded.entrySet()) entry.setValue(entry.getValue().captions(captions(entry.getKey(), c)));
+            loaded.put(shown.slide, shown);
             stage.show(Stage.Scene.slide(null, shown, 0, 0, c.focus));
-            if (ready == null || !size.equals(readyFor)) prepare(c);
+            prepare(c);
             return;
         }
-        if (turned) {
-            deck.forgetTrail();
-            ready = null;
-            step = Step.NEXT;
-        }
+        boolean back = step == Step.BACK || step == Step.TURN_BACK, fade = step == Step.NEXT || step == Step.BACK;
         Stage.Layer next = null;
-        if (step == Step.BACK || step == Step.NEXT) {
-            // Seen slides come back exactly as they were, pairs included.
-            for (Deck.Slide slide; next == null && (slide = step == Step.BACK ? deck.back() : deck.forward()) != null; ) {
+        while (next == null) {
+            Deck.Slide slide = deck.peek(back ? -1 : 1);
+            // Nothing earlier to go back to.
+            if (slide == null && back) return;
+            next = slide == null ? fresh(c) : layer(slide, c);
+        }
+        deck.move(back ? -1 : 1);
+        stage.show(Stage.Scene.slide(shown, next, now(), fade ? c.fadeMs : 0, c.focus));
+        shown = next;
+        prepare(c);
+    }
+
+    /**
+     * Loads the slides around the one on screen, nearest first, so a swipe always has a photo to bring in. Stops as soon
+     * as another swipe is waiting, since that one brings the worker back here.
+     */
+    private void prepare(Config c) {
+        for (int turns : new int[] {1, -1, 2}) {
+            around();
+            if (stopped || swipes.get() > 0) break;
+            Deck.Slide slide = deck.peek(turns);
+            if (slide != null) layer(slide, c);
+            else if (turns > 0) {
                 try {
-                    next = load(slide, c);
-                } catch (IOException missing) {
-                    deck.drop(slide);
+                    fresh(c);
+                } catch (IOException later) {
+                    // The next turn tries again.
                 }
             }
-            if (next == null && step == Step.BACK && shown != null) return;
         }
-        if (next == null) {
-            next = ready != null && size.equals(readyFor) ? ready : fresh(c);
-            ready = null;
-            deck.shown(next.slide);
-        }
-        long now = now();
-        stage.show(Stage.Scene.slide(shown, next, now, c.fadeMs, c.focus));
-        shown = next;
-        if (ready == null) prepare(c);
+        Set<Deck.Slide> near = Collections.newSetFromMap(new IdentityHashMap<Deck.Slide, Boolean>());
+        for (int turns = -1; turns <= 2; turns++) if (deck.peek(turns) != null) near.add(deck.peek(turns));
+        loaded.keySet().retainAll(near);
+        around();
     }
 
-    /** Downloads the next slide ahead of time, so changing photos is instant. */
-    private void prepare(Config c) {
-        ready = null;
+    private void around() {
+        stage.around(new Stage.Around(shown, loaded.get(deck.peek(-1)), loaded.get(deck.peek(1))));
+    }
+
+    /** A slide from the line, loaded. Null when it can no longer be shown, which takes it out of the line. */
+    private Stage.Layer layer(Deck.Slide slide, Config c) {
+        Stage.Layer layer = loaded.get(slide);
+        if (layer != null) return layer;
         try {
-            ready = fresh(c);
-            readyFor = size();
-        } catch (IOException later) {
-            // The next turn tries again.
+            layer = load(slide, c);
+        } catch (IOException missing) {
+            deck.drop(slide);
+            return null;
         }
+        if (layer.slide != slide) deck.replace(slide, layer.slide);
+        loaded.put(layer.slide, layer);
+        return layer;
     }
 
-    /** The next slide nobody has seen, skipping photos that will not load. */
+    /** Loads a slide nobody has seen and puts it last in line, skipping photos that will not load. */
     private Stage.Layer fresh(Config c) throws IOException {
         IOException problem = null;
         for (int attempt = 0; attempt < 6; attempt++) {
@@ -562,7 +633,10 @@ public class PhotoFramePlugin implements KioskPlugin {
                 photo -> !broken.contains(photo.id) && (!offline() || store.has(photo.id)));
             if (slide == null) break;
             try {
-                return load(slide, c);
+                Stage.Layer layer = load(slide, c);
+                deck.add(layer.slide);
+                loaded.put(layer.slide, layer);
+                return layer;
             } catch (IOException failed) {
                 problem = failed;
             }
