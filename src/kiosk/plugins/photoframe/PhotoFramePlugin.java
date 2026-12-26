@@ -1,0 +1,743 @@
+// SPDX-License-Identifier: Apache-2.0
+package kiosk.plugins.photoframe;
+
+import android.graphics.Typeface;
+import java.io.File;
+import java.io.IOException;
+import java.text.DateFormat;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Date;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Random;
+import java.util.Set;
+import java.util.TimeZone;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
+import me.jxl.kiosk.plugins.KioskPlugin;
+import me.jxl.kiosk.plugins.PluginHost;
+
+/**
+ * A screensaver that shows a shared Google Photos album the way a Nest display does. Callbacks only note what changed
+ * and hand the work to a worker thread, which picks, downloads and decodes photos. A second thread reads the album
+ * list, so a long album never holds up a swipe.
+ */
+public class PhotoFramePlugin implements KioskPlugin {
+    static final String ID = "kiosk-photo-frame";
+    static final String KEY = "photos";
+    static final String TITLE = "Photos";
+    /** The screensaver.view value while this screensaver is on screen. */
+    static final String MODE = "plugin:" + ID + ":" + KEY;
+    private static final String UNKNOWN = "?";
+    private static final String ENTITY = "ha.entity.";
+    private static final Pattern ENTITY_ID = Pattern.compile("[a-z0-9_]+\\.[a-z0-9_]+");
+    private static final long MINUTE = 60_000L;
+    /** After a failed download, only saved photos show for this long before the internet is tried again. */
+    static final long OFFLINE_MS = 2 * MINUTE;
+    private static final int MAX_IMAGE_BYTES = 12 * 1024 * 1024;
+    private static final int MAX_SIDE = 2560;
+    private static final String PROBLEM = " Problem: ";
+
+    private enum Step { NEXT, BACK, REDRAW }
+
+    /** The settings, checked. */
+    static final class Config {
+        final String links;
+        final long refreshMs;
+        final long storage;
+        final long intervalMs;
+        final long fadeMs;
+        final double share;
+        final int days;
+        final boolean pairs;
+        final double cropLimit;
+        final int focus;
+        final int clock;
+        final String weather;
+        final String air;
+        final boolean dates;
+        final boolean places;
+
+        Config(Map<String, Object> s) {
+            StringBuilder joined = new StringBuilder();
+            for (String link : Album.links(text(s, "albumLinks"))) joined.append(joined.length() == 0 ? "" : " ").append(link);
+            links = joined.toString();
+            refreshMs = Math.round(number(s, "refreshHours", 3, 1, 48) * 60 * MINUTE);
+            storage = storage(text(s, "storage"));
+            intervalMs = Math.round(number(s, "interval", 30, 5, 3600) * 1000);
+            fadeMs = Math.round(number(s, "fadeSeconds", 1.5, 0, 10) * 1000);
+            String around = text(s, "aroundToday");
+            share = around.startsWith("Off") ? 0 : around.startsWith("1 in 5") ? 0.2 : around.startsWith("1 in 2") ? 0.5 : 1 / 3.0;
+            days = (int) number(s, "aroundDays", 7, 0, 45);
+            pairs = !Boolean.FALSE.equals(s.get("pairs"));
+            cropLimit = number(s, "cropLimit", 35, 0, 100) / 100;
+            String keep = text(s, "cropFocus");
+            focus = "Top".equals(keep) ? 0 : "Center".equals(keep) ? 50 : 30;
+            clock = "Off".equals(text(s, "clock")) ? 0 : "24 hour".equals(text(s, "clock")) ? 24 : 12;
+            weather = entity(s, "weatherEntity");
+            air = entity(s, "airEntity");
+            dates = !Boolean.FALSE.equals(s.get("showDate"));
+            places = !Boolean.FALSE.equals(s.get("showPlace"));
+        }
+
+        private static long storage(String choice) {
+            String[] part = choice.split(" ");
+            if (part[0].equals("Off")) return 0;
+            try {
+                if (part.length == 2) return Long.parseLong(part[0]) * (part[1].equals("GB") ? 1024L : 1L) * 1024 * 1024;
+            } catch (NumberFormatException unknown) {
+                // The default applies.
+            }
+            return 1024L * 1024 * 1024;
+        }
+
+        private static String text(Map<String, Object> s, String key) { return s.get(key) instanceof String ? (String) s.get(key) : ""; }
+
+        private static String entity(Map<String, Object> s, String key) {
+            String id = text(s, key);
+            return ENTITY_ID.matcher(id).matches() ? id : "";
+        }
+
+        private static double number(Map<String, Object> s, String key, double fallback, double min, double max) {
+            double n = s.get(key) instanceof Number ? ((Number) s.get(key)).doubleValue() : fallback;
+            return Double.isNaN(n) || Double.isInfinite(n) ? fallback : Math.max(min, Math.min(max, n));
+        }
+    }
+
+    private final Http http;
+    private final Http albumHttp;
+    private final Stage.Decoder decoder;
+    private final Random random;
+    final Stage stage = new Stage();
+
+    // Shared between threads.
+    private volatile PluginHost host;
+    private volatile Config config;
+    private volatile boolean stopped = true;
+    private volatile boolean active;
+    private volatile boolean screensaverActive;
+    private volatile String view = UNKNOWN;
+    private volatile boolean screenOn = true;
+    private volatile int screenWidth;
+    private volatile int screenHeight;
+    private volatile Boolean landscape;
+    private ScheduledExecutorService worker;
+    private ExecutorService loader;
+    private ScheduledFuture<?> pending;
+    private int generation;
+    private final Object readingsLock = new Object();
+    /** The newest snapshot of each Home Assistant entity being followed, null until one arrives. */
+    private final Map<String, Map<String, Object>> followed = new LinkedHashMap<>();
+
+    // Worker thread only.
+    private final Deck deck;
+    private Store store;
+    private String albumFor = "";
+    private long albumAt;
+    private boolean loading;
+    private String albumError = "";
+    private Set<String> broken = new HashSet<>();
+    private long offlineUntil;
+    private Stage.Layer shown;
+    private Stage.Layer ready;
+    private String readyFor;
+    private int failures;
+    private String lastStatus;
+
+    public PhotoFramePlugin() { this(new Http.Default(), new Http.Default(), new PhotoDecoder(), new Random()); }
+
+    PhotoFramePlugin(Http http, Http albumHttp, Stage.Decoder decoder, Random random) {
+        this.http = http;
+        this.albumHttp = albumHttp;
+        this.decoder = decoder;
+        this.random = random;
+        this.deck = new Deck(random);
+    }
+
+    @Override
+    public void start(PluginHost host, Map<String, Object> settings) {
+        this.host = host;
+        stopped = false;
+        worker = Executors.newSingleThreadScheduledExecutor(task -> thread(task, "photos"));
+        loader = Executors.newSingleThreadExecutor(task -> thread(task, "album"));
+        SlideView.Touch touch = new SlideView.Touch() {
+            @Override public void next() { schedule(0, Step.NEXT); }
+            @Override public void previous() { schedule(0, Step.BACK); }
+            @Override public void close() { closeScreensaver(); }
+        };
+        host.publishScreensaverView(KEY, TITLE, new SlideView.Factory(stage, face(host, "regular.ttf"), face(host, "medium.ttf"), touch),
+            true, false, true);
+        host.subscribe("screensaver.state");
+        host.subscribe("screensaver.view");
+        host.subscribe("screen.state");
+        host.executeCommand("isScreensaverActive", Collections.<String, Object>emptyMap(), (ok, data, error) -> {
+            if (ok) { screensaverActive = Boolean.TRUE.equals(data); update(); }
+        });
+        readScreen();
+        stage.onResize(() -> {
+            // Turning the display swaps side by side pairs for stacked ones at once.
+            boolean wide = stage.width() > stage.height();
+            if (landscape == null || landscape != wide) {
+                landscape = wide;
+                schedule(0, Step.REDRAW);
+            }
+        });
+        configure(settings);
+    }
+
+    private static Thread thread(Runnable task, String name) {
+        Thread thread = new Thread(task, ID + "-" + name);
+        thread.setDaemon(true);
+        return thread;
+    }
+
+    /** The bundled typeface, or null to use Kiosk Satellite's own. */
+    private static Typeface face(PluginHost host, String name) {
+        try {
+            return Typeface.createFromFile(host.assetPath(name));
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    private void closeScreensaver() {
+        PluginHost h = host;
+        if (h == null || stopped) return;
+        try {
+            h.executeCommand("stopScreensaver", Collections.<String, Object>emptyMap(), (ok, data, error) -> {
+                if (!ok) h.log("Could not close the screensaver: " + error);
+            });
+        } catch (RuntimeException unavailable) {
+            // Stopping, or tapped too often in a second.
+        }
+    }
+
+    /** The screen size Kiosk Satellite reports, used until the view has been laid out. */
+    private void readScreen() {
+        PluginHost h = host;
+        if (h == null) return;
+        h.executeCommand("getDeviceInfo", Collections.<String, Object>emptyMap(), (ok, data, error) -> {
+            if (!ok || !(data instanceof Map)) return;
+            Object width = ((Map<?, ?>) data).get("screenWidth"), height = ((Map<?, ?>) data).get("screenHeight");
+            if (width instanceof Number && height instanceof Number) {
+                screenWidth = ((Number) width).intValue();
+                screenHeight = ((Number) height).intValue();
+            }
+        });
+    }
+
+    @Override
+    public void configure(Map<String, Object> settings) {
+        config = new Config(settings);
+        follow();
+        schedule(0, Step.REDRAW);
+    }
+
+    @Override
+    public void execute(String command, Map<String, Object> arguments) {
+        switch (command) {
+            case "next": schedule(0, Step.NEXT); break;
+            case "previous": schedule(0, Step.BACK); break;
+            case "reload":
+                onWorker(() -> {
+                    albumAt = 0;
+                    offlineUntil = 0;
+                    broken.clear();
+                    refreshAlbum(config);
+                });
+                break;
+            default: throw new IllegalArgumentException("Unknown command: " + command);
+        }
+    }
+
+    @Override
+    public void onEvent(String event, Map<String, Object> payload) {
+        if (payload == null) return;
+        if (event.equals("ks.screensaver.state")) {
+            screensaverActive = Boolean.TRUE.equals(payload.get("active"));
+            update();
+        } else if (event.equals("ks.screensaver.view")) {
+            view = payload.get("view") instanceof String ? (String) payload.get("view") : null;
+            update();
+        } else if (event.equals("ks.screen.state")) {
+            boolean on = !Boolean.FALSE.equals(payload.get("on"));
+            if (on == screenOn) return;
+            screenOn = on;
+            if (!on) cancel();
+            else if (active) schedule(0, Step.NEXT);
+        } else if (event.startsWith("ks." + ENTITY)) {
+            synchronized (readingsLock) {
+                String id = event.substring(("ks." + ENTITY).length());
+                if (!followed.containsKey(id)) return;
+                followed.put(id, payload);
+                publishHud();
+            }
+            onWorker(this::publishStatus);
+        }
+    }
+
+    /** Listens to the two chosen Home Assistant entities, read only. */
+    private void follow() {
+        Config c = config;
+        PluginHost h = host;
+        synchronized (readingsLock) {
+            Set<String> wanted = new HashSet<>();
+            if (!c.weather.isEmpty()) wanted.add(c.weather);
+            if (!c.air.isEmpty()) wanted.add(c.air);
+            for (String id : new ArrayList<>(followed.keySet())) {
+                if (wanted.contains(id)) continue;
+                followed.remove(id);
+                h.unsubscribe(ENTITY + id);
+            }
+            for (String id : wanted) {
+                if (followed.containsKey(id)) continue;
+                followed.put(id, null);
+                h.subscribe(ENTITY + id);
+            }
+            publishHud();
+        }
+    }
+
+    /** Caller holds readingsLock. */
+    private void publishHud() {
+        Config c = config;
+        stage.hud(new Stage.Hud(c.clock, Readings.from(followed.get(c.weather), followed.get(c.air))));
+    }
+
+    /** Photos change only while they are on screen, not while another screensaver runs. */
+    private void update() {
+        String v = view;
+        boolean now = screensaverActive && (UNKNOWN.equals(v) || MODE.equals(v));
+        if (now == active) return;
+        active = now;
+        Config c = config;
+        // The photo prepared last time is one nobody has seen, so it gets its full time.
+        if (now) schedule(c == null || stage.scene().current == null ? 0 : c.intervalMs, Step.NEXT);
+        // Get a fresh one ready for next time while nobody is looking.
+        else schedule(0, Step.NEXT);
+    }
+
+    @Override
+    public void stop() throws InterruptedException {
+        stopped = true;
+        cancel();
+        http.abort();
+        albumHttp.abort();
+        if (loader != null) loader.shutdownNow();
+        if (worker != null) {
+            worker.shutdownNow();
+            worker.awaitTermination(2, TimeUnit.SECONDS);
+        }
+        host = null;
+    }
+
+    private void onWorker(Runnable task) {
+        ScheduledExecutorService w = worker;
+        if (stopped || w == null) return;
+        try {
+            w.execute(() -> { if (!stopped) task.run(); });
+        } catch (RejectedExecutionException stopping) {
+            // Nothing left to do.
+        }
+    }
+
+    /** Replaces any pending turn. Each turn schedules the next unless something else was scheduled meanwhile. */
+    private synchronized void schedule(long delayMs, Step step) {
+        if (stopped || worker == null) return;
+        if (pending != null) pending.cancel(false);
+        int mine = ++generation;
+        try {
+            pending = worker.schedule(() -> run(step, mine), Math.max(0, delayMs), TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException stopping) {
+            pending = null;
+        }
+    }
+
+    private synchronized void cancel() {
+        generation++;
+        if (pending != null) pending.cancel(false);
+        pending = null;
+    }
+
+    private synchronized boolean latest(int mine) { return mine == generation; }
+
+    /** Worker thread. One turn: show a photo, get the one after it ready, and check the album when it is time. */
+    private void run(Step step, int mine) {
+        Config c = config;
+        if (stopped || c == null) return;
+        long again = c.intervalMs;
+        try {
+            prepareStore(c);
+            if (c.links.isEmpty()) {
+                forget();
+                stage.show(Stage.Scene.message("Paste your Google Photos album link in Kiosk Satellite, under Plugin Manager, Kiosk Photo Frame."));
+                publishStatus();
+                return;
+            }
+            if (!c.links.equals(albumFor)) {
+                forget();
+                albumFor = c.links;
+                deck.album(store.loadAlbum(c.links));
+                if (deck.photos().isEmpty()) stage.show(Stage.Scene.message("Loading photos..."));
+            }
+            refreshAlbum(c);
+            if (!deck.photos().isEmpty()) {
+                show(step, c);
+                if (albumError.startsWith(PROBLEM)) albumError = "";
+            }
+            failures = 0;
+        } catch (IOException | RuntimeException | OutOfMemoryError | StackOverflowError problem) {
+            if (stopped) return;
+            ready = null;
+            albumError = PROBLEM + (problem.getMessage() == null ? problem.toString() : problem.getMessage()) + ".";
+            if (shown == null) stage.show(Stage.Scene.message("Could not load photos. Trying again soon."));
+            again = Math.min(30 * MINUTE, Math.max(c.intervalMs, (MINUTE / 2) << Math.min(failures++, 6)));
+        } finally {
+            if (!stopped) {
+                publishStatus();
+                // A display that is off or showing something else waits, except to get its first photo.
+                if (latest(mine) && (active && screenOn || shown == null && !c.links.isEmpty() && !deck.photos().isEmpty())) schedule(again, Step.NEXT);
+            }
+        }
+    }
+
+    private void prepareStore(Config c) {
+        if (store == null) {
+            File folder = null;
+            try {
+                PluginHost h = host;
+                if (h != null) folder = new File(h.dataDirectory());
+            } catch (RuntimeException | LinkageError unavailable) {
+                // The slideshow works without saving.
+            }
+            store = new Store(folder);
+        }
+        store.limit(c.storage);
+    }
+
+    private void forget() {
+        deck.clear();
+        albumFor = "";
+        albumAt = 0;
+        albumError = "";
+        broken.clear();
+        shown = null;
+        ready = null;
+    }
+
+    /** Reads the album list on the other thread when it is due. */
+    private void refreshAlbum(Config c) {
+        if (loading || c == null || c.links.isEmpty() || now() - albumAt < c.refreshMs && now() >= albumAt) return;
+        loading = true;
+        String links = c.links;
+        try {
+            loader.execute(() -> {
+                List<Album.Photo> found = new ArrayList<>();
+                String problem = null;
+                try {
+                    Set<String> seen = new HashSet<>();
+                    // Every link must load, so one that fails for a moment does not empty half the frame.
+                    for (String link : Album.links(links)) {
+                        for (Album.Photo photo : new Album(albumHttp).load(link)) if (seen.add(photo.id)) found.add(photo);
+                    }
+                } catch (IOException | RuntimeException | OutOfMemoryError | StackOverflowError failed) {
+                    problem = failed instanceof java.net.UnknownHostException ? "no internet"
+                        : failed.getMessage() == null ? failed.toString() : failed.getMessage();
+                }
+                String error = problem;
+                onWorker(() -> albumLoaded(links, found, error));
+            });
+        } catch (RejectedExecutionException stopping) {
+            loading = false;
+        }
+    }
+
+    private void albumLoaded(String links, List<Album.Photo> found, String problem) {
+        loading = false;
+        Config c = config;
+        if (c == null || !links.equals(c.links) || !links.equals(albumFor)) {
+            // The links changed meanwhile.
+            schedule(0, Step.REDRAW);
+            return;
+        }
+        if (problem != null) {
+            // Try again in ten minutes, or in one while there is nothing to show.
+            albumAt = now() - c.refreshMs + (deck.photos().isEmpty() ? MINUTE : 10 * MINUTE);
+            albumError = " The album could not be checked: " + problem + ".";
+            if (deck.photos().isEmpty()) {
+                stage.show(Stage.Scene.message("Could not load the album: " + problem));
+                schedule(MINUTE + 1000, Step.NEXT);
+            }
+            publishStatus();
+            return;
+        }
+        int before = deck.photos().size();
+        albumAt = now();
+        albumError = "";
+        broken.clear();
+        deck.album(found);
+        store.saveAlbum(links, found);
+        // Photos taken out of the album leave the display too, unless so many are gone that Google may have slipped.
+        if (found.size() * 2 >= before) {
+            Set<String> ids = new HashSet<>();
+            for (Album.Photo photo : found) ids.add(photo.id);
+            store.keepOnly(ids);
+            if (ready != null && gone(ready.slide, ids)) ready = null;
+            if (shown != null && gone(shown.slide, ids)) schedule(0, Step.NEXT);
+        }
+        if (shown == null) schedule(0, Step.NEXT);
+        publishStatus();
+    }
+
+    private static boolean gone(Deck.Slide slide, Set<String> ids) {
+        return !ids.contains(slide.first.id) || slide.second != null && !ids.contains(slide.second.id);
+    }
+
+    private boolean offline() { return now() < offlineUntil; }
+
+    private void show(Step step, Config c) throws IOException {
+        String size = size();
+        boolean turned = shown != null && shown.second != null && (shown.stacked == wideScreen(c) || !c.pairs);
+        if (step == Step.REDRAW && shown != null && !turned) {
+            // Settings that change how it looks apply to the photo already on screen.
+            shown = shown.captions(captions(shown.slide, c));
+            stage.show(Stage.Scene.slide(null, shown, 0, 0, c.focus));
+            if (ready == null || !size.equals(readyFor)) prepare(c);
+            return;
+        }
+        if (turned) {
+            deck.forgetTrail();
+            ready = null;
+            step = Step.NEXT;
+        }
+        Stage.Layer next = null;
+        if (step == Step.BACK || step == Step.NEXT) {
+            // Seen slides come back exactly as they were, pairs included.
+            for (Deck.Slide slide; next == null && (slide = step == Step.BACK ? deck.back() : deck.forward()) != null; ) {
+                try {
+                    next = load(slide, c);
+                } catch (IOException missing) {
+                    deck.drop(slide);
+                }
+            }
+            if (next == null && step == Step.BACK && shown != null) return;
+        }
+        if (next == null) {
+            next = ready != null && size.equals(readyFor) ? ready : fresh(c);
+            ready = null;
+            deck.shown(next.slide);
+        }
+        long now = now();
+        stage.show(Stage.Scene.slide(shown, next, now, c.fadeMs, c.focus));
+        shown = next;
+        if (ready == null) prepare(c);
+    }
+
+    /** Downloads the next slide ahead of time, so changing photos is instant. */
+    private void prepare(Config c) {
+        ready = null;
+        try {
+            ready = fresh(c);
+            readyFor = size();
+        } catch (IOException later) {
+            // The next turn tries again.
+        }
+    }
+
+    /** The next slide nobody has seen, skipping photos that will not load. */
+    private Stage.Layer fresh(Config c) throws IOException {
+        IOException problem = null;
+        for (int attempt = 0; attempt < 6; attempt++) {
+            if (stopped) throw new IOException("Stopping");
+            Deck.Slide slide = deck.draw(now(), TimeZone.getDefault(), c.share, c.days, c.pairs && known() ? wideScreen(c) : null,
+                photo -> !broken.contains(photo.id) && (!offline() || store.has(photo.id)));
+            if (slide == null) break;
+            try {
+                return load(slide, c);
+            } catch (IOException failed) {
+                problem = failed;
+            }
+        }
+        if (offline()) throw new IOException("no internet, and no photos saved on this display yet");
+        throw problem != null ? problem : new IOException("no photo could be loaded");
+    }
+
+    /** Loads a slide's photos. If one of a pair fails, the other shows alone. */
+    private Stage.Layer load(Deck.Slide slide, Config c) throws IOException {
+        int[] box = box();
+        if (slide.second != null) {
+            boolean stacked = !wideScreen(c);
+            int[] half = stacked ? new int[] {box[0], Math.max(1, box[1] / 2)} : new int[] {Math.max(1, box[0] / 2), box[1]};
+            Stage.Picture first = null, second = null;
+            IOException problem = null;
+            try {
+                first = picture(slide.first, half, true);
+            } catch (IOException failed) {
+                problem = failed;
+            }
+            try {
+                second = picture(slide.second, half, true);
+            } catch (IOException failed) {
+                problem = failed;
+            }
+            if (first != null && second != null) return new Stage.Layer(slide, first, second, stacked, captions(slide, c));
+            if (first == null && second == null) throw problem;
+            slide = new Deck.Slide(first != null ? slide.first : slide.second, null);
+        }
+        Album.Photo photo = slide.first;
+        return new Stage.Layer(slide, picture(photo, box, cropped(photo, box) <= c.cropLimit), null, false, captions(slide, c));
+    }
+
+    /** The share of a photo that filling the box would cut away, 0 to 1. */
+    static double cropped(Album.Photo photo, int[] box) {
+        if (photo.width <= 0 || photo.height <= 0) return 0;
+        double shape = (double) photo.width / photo.height, area = (double) box[0] / box[1];
+        return 1 - Math.min(shape / area, area / shape);
+    }
+
+    /** One photo, from this display if it is saved here, otherwise from Google. */
+    private Stage.Picture picture(Album.Photo photo, int[] box, boolean fill) throws IOException {
+        int width = box[0], height = box[1];
+        if (fill && photo.width > 0 && photo.height > 0) {
+            // Cover the box: the short side fills it and the rest is cropped.
+            double scale = Math.min(1, Math.max((double) width / photo.width, (double) height / photo.height));
+            width = Math.max(1, (int) Math.ceil(photo.width * scale));
+            height = Math.max(1, (int) Math.ceil(photo.height * scale));
+        }
+        Stage.Picture saved = saved(photo, width, height, fill, offline());
+        if (saved != null) return saved;
+        if (offline()) throw new IOException("no internet");
+        Http.Response response;
+        try {
+            response = http.request(Album.sized(photo, width, height), null, MAX_IMAGE_BYTES);
+        } catch (IOException unreachable) {
+            if (!stopped) offlineUntil = now() + OFFLINE_MS;
+            saved = saved(photo, width, height, fill, true);
+            if (saved != null) return saved;
+            throw unreachable;
+        }
+        if (response.status != 200) {
+            if (response.status == 429 || response.status >= 500) offlineUntil = now() + OFFLINE_MS;
+            else {
+                broken.add(photo.id);
+                // Several in a row mean Google changed the photos' addresses, which the album list renews.
+                if (broken.size() % 5 == 0 && now() - albumAt > 10 * MINUTE) albumAt = 0;
+            }
+            saved = saved(photo, width, height, fill, true);
+            if (saved != null) return saved;
+            throw new IOException("Google Photos returned HTTP " + response.status + " for a photo");
+        }
+        Stage.Picture picture;
+        try {
+            picture = decoder.decode(response.body, width, height, fill);
+        } catch (IOException unreadable) {
+            broken.add(photo.id);
+            throw unreadable;
+        }
+        store.write(photo.id, width, height, response.body);
+        return picture;
+    }
+
+    private Stage.Picture saved(Album.Photo photo, int width, int height, boolean fill, boolean anySize) {
+        byte[] image = store.read(photo.id, width, height, anySize);
+        if (image == null) return null;
+        try {
+            return decoder.decode(image, width, height, fill);
+        } catch (IOException damaged) {
+            store.remove(photo.id);
+            return null;
+        }
+    }
+
+    /** One line for each photo, saying when and where it was taken. */
+    private List<String> captions(Deck.Slide slide, Config c) {
+        List<String> lines = new ArrayList<>();
+        for (Album.Photo photo : slide.second == null ? Collections.singletonList(slide.first)
+            : java.util.Arrays.asList(slide.first, slide.second)) {
+            String line = Overlay.caption(photo, c.dates, c.places ? city(photo) : "");
+            if (!line.isEmpty()) lines.add(line);
+        }
+        return lines;
+    }
+
+    private String city(Album.Photo photo) {
+        String place = store.place(photo.id);
+        if (place == null) {
+            if (offline()) return "";
+            try {
+                place = Places.ask(http, photo);
+                store.place(photo.id, place);
+            } catch (IOException | RuntimeException later) {
+                return "";
+            }
+        }
+        return Places.city(place);
+    }
+
+    private boolean known() { return stage.width() > 0 || screenWidth > 0 && screenHeight > 0; }
+
+    /** True when the display is wider than tall, which pairs vertical photos side by side. */
+    private boolean wideScreen(Config c) {
+        int[] size = screen();
+        return size[0] >= size[1];
+    }
+
+    private int[] screen() {
+        if (stage.width() > 0) return new int[] {stage.width(), stage.height()};
+        return screenWidth > 0 && screenHeight > 0 ? new int[] {screenWidth, screenHeight} : new int[] {1280, 800};
+    }
+
+    private String size() { return screen()[0] + "x" + screen()[1]; }
+
+    private int[] box() {
+        int[] size = screen();
+        double scale = Math.min(1, (double) MAX_SIDE / Math.max(size[0], size[1]));
+        return new int[] {Math.max(1, (int) Math.round(size[0] * scale)), Math.max(1, (int) Math.round(size[1] * scale))};
+    }
+
+    /** The current time. Tests replace it. */
+    long now() { return System.currentTimeMillis(); }
+
+    /** The line on the plugin's settings page. */
+    private void publishStatus() {
+        PluginHost h = host;
+        Config c = config;
+        if (h == null || c == null || stopped) return;
+        StringBuilder text = new StringBuilder();
+        if (c.links.isEmpty()) text.append("Paste your album link to start.");
+        else if (deck.photos().isEmpty()) text.append(loading ? "Reading the album." : "No photos yet.");
+        else {
+            text.append(String.format(Locale.getDefault(), "%,d photos.", deck.photos().size()));
+            if (c.share > 0) text.append(String.format(Locale.getDefault(), " %,d from around today.", deck.around(now(), TimeZone.getDefault(), c.days)));
+            if (store != null && c.storage > 0) {
+                text.append(String.format(Locale.getDefault(), " %,d saved on this display (%,d MB).", store.count(), store.bytes() / (1024 * 1024)));
+            }
+            if (albumAt > 0 && albumError.isEmpty()) {
+                text.append(" Album checked at ").append(DateFormat.getTimeInstance(DateFormat.SHORT, Locale.getDefault()).format(new Date(albumAt))).append('.');
+            }
+            if (offline()) text.append(" No internet, showing saved photos.");
+        }
+        text.append(albumError);
+        synchronized (readingsLock) {
+            text.append(Readings.problem("Weather", c.weather, followed.get(c.weather)));
+            text.append(Readings.problem("Air quality", c.air, followed.get(c.air)));
+        }
+        String line = text.length() > 900 ? text.substring(0, 900) : text.toString();
+        if (line.equals(lastStatus)) return;
+        lastStatus = line;
+        try {
+            h.status(line, !albumError.isEmpty() && deck.photos().isEmpty());
+        } catch (RuntimeException stopping) {
+            // Only a note.
+        }
+    }
+}

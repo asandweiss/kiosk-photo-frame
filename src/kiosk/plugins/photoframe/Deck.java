@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: Apache-2.0
+package kiosk.plugins.photoframe;
+
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.Collections;
+import java.util.GregorianCalendar;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.Set;
+import java.util.TimeZone;
+import java.util.function.Predicate;
+
+/**
+ * Decides which photos come next. Every photo shows once before any repeats, except that some turns go to photos taken
+ * around today's date in any year, each of those at most once a day. Remembers what was shown, pairs included, so
+ * swiping back shows exactly the same slide. Worker thread only.
+ */
+final class Deck {
+    /** One turn on screen: a photo, or two side by side with the earlier one first. */
+    static final class Slide {
+        final Album.Photo first;
+        final Album.Photo second;
+
+        Slide(Album.Photo first, Album.Photo second) {
+            boolean swap = second != null && first.dated() && second.dated() && second.taken < first.taken;
+            this.first = swap ? second : first;
+            this.second = swap ? first : second;
+        }
+
+        boolean holds(String id) { return first.id.equals(id) || second != null && second.id.equals(id); }
+    }
+
+    static final int TRAIL = 50;
+    /** New photos come up within this many turns of being found, so the household sees them soon. */
+    private static final int NEW_WITHIN = 60;
+    /** Photos of one moment, seconds apart, make a dull pair. */
+    private static final long BURST_MS = 2 * 60_000L;
+    /** Days before each month in a leap year. */
+    private static final int[] BEFORE = {0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335};
+
+    private final Random random;
+    private List<Album.Photo> all = Collections.emptyList();
+    /** Not yet shown this round, next one last. */
+    private final List<Album.Photo> round = new ArrayList<>();
+    /** Taken around today's date and not yet shown today, next one last. */
+    private final List<Album.Photo> near = new ArrayList<>();
+    private final Set<String> shownToday = new HashSet<>();
+    /** The day shownToday is about, and the day and window near was gathered for. */
+    private long shownDay = Long.MIN_VALUE;
+    private String nearFor = "";
+    private final List<Slide> trail = new ArrayList<>();
+    private int at = -1;
+
+    Deck(Random random) { this.random = random; }
+
+    List<Album.Photo> photos() { return all; }
+
+    /** Takes a fresh album list. Photos already shown this round stay shown, and new ones are slipped in near the front. */
+    void album(List<Album.Photo> photos) {
+        Map<String, Album.Photo> next = new HashMap<>();
+        for (Album.Photo photo : photos) next.put(photo.id, photo);
+        Set<String> known = new HashSet<>();
+        for (Album.Photo photo : all) known.add(photo.id);
+        boolean first = all.isEmpty();
+        all = new ArrayList<>(photos);
+        List<Album.Photo> kept = new ArrayList<>();
+        for (Album.Photo photo : round) if (next.containsKey(photo.id)) kept.add(next.get(photo.id));
+        round.clear();
+        round.addAll(kept);
+        List<Album.Photo> added = new ArrayList<>();
+        for (Album.Photo photo : photos) if (!known.contains(photo.id)) added.add(photo);
+        if (first) {
+            round.addAll(added);
+            Collections.shuffle(round, random);
+        } else {
+            for (Album.Photo photo : added) round.add(round.size() - random.nextInt(Math.min(NEW_WITHIN, round.size()) + 1), photo);
+        }
+        nearFor = "";
+    }
+
+    void clear() {
+        all = Collections.emptyList();
+        round.clear();
+        near.clear();
+        shownToday.clear();
+        nearFor = "";
+        forgetTrail();
+    }
+
+    /**
+     * The next slide, or null when no photo is usable. share is how often a turn goes to photos from around today, 0 to
+     * 1, and days how far from today's date they may be. pairTall pairs vertical photos, for a landscape screen, FALSE
+     * pairs horizontal ones, for a portrait screen, and null pairs nothing.
+     */
+    Slide draw(long now, TimeZone zone, double share, int days, Boolean pairTall, Predicate<Album.Photo> usable) {
+        prepareNear(now, zone, share > 0 ? days : -1);
+        Album.Photo first = null;
+        if (!near.isEmpty() && random.nextDouble() < share) first = last(near, usable);
+        if (first == null) first = last(round, usable);
+        if (first == null) {
+            // Everything usable has been shown: start the next round.
+            round.clear();
+            round.addAll(all);
+            Collections.shuffle(round, random);
+            Slide before = at >= 0 && at < trail.size() ? trail.get(at) : null;
+            first = last(round, photo -> usable.test(photo) && (before == null || !before.holds(photo.id)));
+            if (first == null) first = last(round, usable);
+            if (first == null) return null;
+        }
+        take(first);
+        Album.Photo second = pairTall == null ? null : partner(first, pairTall, usable);
+        if (second != null) take(second);
+        return new Slide(first, second);
+    }
+
+    /**
+     * A photo of the same shape to stand beside the first: from the same day if there is one, otherwise the closest in
+     * time. Null when the first photo should show alone.
+     */
+    private Album.Photo partner(Album.Photo first, boolean tall, Predicate<Album.Photo> usable) {
+        if (!(tall ? first.tall() : first.wide())) return null;
+        Album.Photo best = null;
+        int bestRank = Integer.MAX_VALUE;
+        long bestGap = Long.MAX_VALUE;
+        for (int list = 0; list < 2; list++) {
+            List<Album.Photo> from = list == 0 ? near : round;
+            for (int i = from.size() - 1; i >= 0; i--) {
+                Album.Photo photo = from.get(i);
+                if (!(tall ? photo.tall() : photo.wide()) || photo.id.equals(first.id) || !usable.test(photo)) continue;
+                // Without a date the next one in line is as good as any.
+                if (!first.dated()) return photo;
+                if (!photo.dated()) continue;
+                long gap = Math.abs(photo.taken - first.taken);
+                int rank = photo.day() != first.day() ? 2 : gap < BURST_MS ? 1 : 0;
+                if (rank < bestRank || rank == bestRank && gap < bestGap) {
+                    best = photo;
+                    bestRank = rank;
+                    bestGap = gap;
+                }
+            }
+        }
+        return best;
+    }
+
+    private static Album.Photo last(List<Album.Photo> from, Predicate<Album.Photo> usable) {
+        for (int i = from.size() - 1; i >= 0; i--) if (usable.test(from.get(i))) return from.get(i);
+        return null;
+    }
+
+    private void take(Album.Photo photo) {
+        round.removeIf(other -> other.id.equals(photo.id));
+        near.removeIf(other -> other.id.equals(photo.id));
+        shownToday.add(photo.id);
+    }
+
+    /** Gathers the photos from around today, again each midnight and whenever the album or the setting changes. */
+    private void prepareNear(long now, TimeZone zone, int days) {
+        long today = Math.floorDiv(now + zone.getOffset(now), 86_400_000L);
+        String wanted = today + "/" + days;
+        if (wanted.equals(nearFor)) return;
+        if (shownDay != today) shownToday.clear();
+        shownDay = today;
+        nearFor = wanted;
+        near.clear();
+        for (Album.Photo photo : all) {
+            if (photo.dated() && !shownToday.contains(photo.id) && apart(photo.day(), today) <= days) near.add(photo);
+        }
+        Collections.shuffle(near, random);
+    }
+
+    /** How many photos were taken within days of today's date, in any year. */
+    int around(long now, TimeZone zone, int days) {
+        long today = Math.floorDiv(now + zone.getOffset(now), 86_400_000L);
+        int count = 0;
+        for (Album.Photo photo : all) if (photo.dated() && apart(photo.day(), today) <= days) count++;
+        return count;
+    }
+
+    /** Days between two dates in the calendar, whatever their years: Dec 30 and Jan 2 are three apart. */
+    static int apart(long day, long other) {
+        int gap = Math.abs(dayOfYear(day) - dayOfYear(other));
+        return Math.min(gap, 366 - gap);
+    }
+
+    private static int dayOfYear(long day) {
+        Calendar calendar = new GregorianCalendar(TimeZone.getTimeZone("UTC"));
+        calendar.setTimeInMillis(day * 86_400_000L);
+        return BEFORE[calendar.get(Calendar.MONTH)] + calendar.get(Calendar.DAY_OF_MONTH);
+    }
+
+    /** Steps back, or null when there is nothing earlier. */
+    Slide back() { return at > 0 ? trail.get(--at) : null; }
+
+    /** Steps forward again after stepping back, or null when the newest slide is showing. */
+    Slide forward() { return at < trail.size() - 1 ? trail.get(++at) : null; }
+
+    /** Notes a new slide as the one on screen. */
+    void shown(Slide slide) {
+        trail.add(slide);
+        while (trail.size() > TRAIL) trail.remove(0);
+        at = trail.size() - 1;
+    }
+
+    /** Leaves out a slide that can no longer be shown. */
+    void drop(Slide slide) {
+        int index = trail.indexOf(slide);
+        if (index < 0) return;
+        trail.remove(index);
+        if (at >= index) at--;
+    }
+
+    void forgetTrail() {
+        trail.clear();
+        at = -1;
+    }
+}
