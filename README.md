@@ -1,0 +1,44 @@
+# Kiosk Photo Frame
+
+A screensaver for [Kiosk Satellite](https://github.com/jxlarrea/kiosk-satellite) that shows a shared Google Photos album
+the way a smart display does.
+
+- A large clock with the date, the weather and the air quality, read from Home Assistant
+- When and where each photo was taken
+- Vertical photos side by side, from the same day when there are any
+- More photos from around today's date in past years
+- Photos saved on the display, so it keeps going when the internet does not
+- Swipe left and right through the photos. Tap to go to the dashboard
+
+Needs Kiosk Satellite 2026.12.34 or later.
+
+## Set up
+
+1. In Google Photos, open the album, choose **Share**, then **Create link**, and copy the link.
+2. In Kiosk Satellite, open **Plugin Manager**, turn on **Enable Plugins**, choose **Add plugin** and paste this
+   repository's address.
+3. Turn on **Kiosk Photo Frame**, open it and paste the album link. Choose the weather and air quality entities.
+4. In **Screensaver**, choose **Photos (Kiosk Photo Frame)** as the mode.
+
+## Good to know
+
+- **The album link is a key.** Anyone who has it can see the album. It is stored only in the plugin's settings on your
+  display. The list of photos, with the album's share key, and the saved photos are kept in the plugin's private storage.
+  Removing the plugin deletes them.
+- **What it contacts:** `photos.app.goo.gl`, `photos.google.com` and `lh3.googleusercontent.com`. Every other address is
+  refused.
+- **Home Assistant is only read,** and only the two entities you choose.
+- **Permissions:** `screensaver` to draw, `host.read` for the screen state and the two entities, and `host.control` only
+  to close the screensaver when you tap.
+- **It is unofficial.** Google has no public way to read a shared album, so the plugin reads the album's web page as a
+  browser would. If Google changes that page, saved photos keep showing but new ones stop until the plugin is updated.
+- Videos are skipped.
+
+## Build
+
+`python3 tools/test.py` and `python3 tools/build.py`, with Python 3, JDK 17 or later and an Android SDK. Publishing a
+GitHub release builds the plugin and attaches it.
+
+## License
+
+[Apache-2.0](LICENSE). See [NOTICE](NOTICE) for where the parts come from.

@@ -1,0 +1,220 @@
+{
+  "schemaVersion": 1,
+  "id": "kiosk-photo-frame",
+  "name": "Kiosk Photo Frame",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "minAndroidSdk": 24,
+  "minAppVersion": "2026.12.34",
+  "entryClass": "kiosk.plugins.photoframe.PhotoFramePlugin",
+  "description": "Shows a shared Google Photos album as your screensaver, laid out like a Nest display: a large clock with the date, weather and air quality, and when and where each photo was taken. Vertical photos from the same day stand side by side. Photos from around today's date come up more often. Photos are saved on the display, so it keeps going without the internet.",
+  "author": "Kiosk Photo Frame",
+  "license": "Apache-2.0",
+  "icon": "icon.png",
+  "capabilities": [
+    "screensaver",
+    "host.read",
+    "host.control"
+  ],
+  "commands": [
+    {
+      "id": "next",
+      "title": "Next photo"
+    },
+    {
+      "id": "previous",
+      "title": "Previous photo"
+    },
+    {
+      "id": "reload",
+      "title": "Check album now"
+    }
+  ],
+  "groups": [
+    {
+      "title": "Album"
+    },
+    {
+      "title": "Photos"
+    },
+    {
+      "title": "Clock and weather"
+    },
+    {
+      "title": "Photo details"
+    }
+  ],
+  "settings": [
+    {
+      "key": "albumLinks",
+      "type": "string",
+      "title": "Album link",
+      "default": "",
+      "group": "Album",
+      "description": "Paste the share link of a Google Photos album. Separate several links with spaces. Anyone with a link can see that album, so keep it private."
+    },
+    {
+      "key": "refreshHours",
+      "type": "number",
+      "title": "Check for new photos every",
+      "default": 3,
+      "group": "Album",
+      "description": "New photos show up soon after they are found.",
+      "min": 1,
+      "max": 48,
+      "step": 1,
+      "unit": "h"
+    },
+    {
+      "key": "storage",
+      "type": "select",
+      "title": "Space for saved photos",
+      "default": "1 GB",
+      "group": "Album",
+      "description": "Photos are kept on this display so it works without the internet. The ones shown longest ago make way for new ones. At least 500 MB always stays free.",
+      "options": [
+        "Off",
+        "250 MB",
+        "500 MB",
+        "1 GB",
+        "2 GB",
+        "4 GB"
+      ]
+    },
+    {
+      "key": "interval",
+      "type": "number",
+      "title": "Time per photo",
+      "default": 30,
+      "group": "Photos",
+      "description": "How long each photo or pair stays up.",
+      "min": 5,
+      "max": 600,
+      "step": 5,
+      "unit": "s"
+    },
+    {
+      "key": "fadeSeconds",
+      "type": "number",
+      "title": "Fade",
+      "default": 1.5,
+      "group": "Photos",
+      "description": "How long one photo takes to fade into the next.",
+      "min": 0,
+      "max": 5,
+      "step": 0.5,
+      "unit": "s"
+    },
+    {
+      "key": "aroundToday",
+      "type": "select",
+      "title": "Photos from around today's date",
+      "default": "1 in 3",
+      "group": "Photos",
+      "description": "How often to pick a photo taken around this date in any year.",
+      "options": [
+        "Off",
+        "1 in 5",
+        "1 in 3",
+        "1 in 2"
+      ]
+    },
+    {
+      "key": "aroundDays",
+      "type": "number",
+      "title": "Days around today",
+      "default": 7,
+      "group": "Photos",
+      "description": "How far from today's date still counts.",
+      "min": 0,
+      "max": 45,
+      "step": 1,
+      "unit": "days"
+    },
+    {
+      "key": "pairs",
+      "type": "boolean",
+      "title": "Show photos in pairs",
+      "default": true,
+      "group": "Photos",
+      "description": "Two vertical photos side by side, from the same day when there are any. On a display standing upright, two horizontal photos one above the other."
+    },
+    {
+      "key": "cropLimit",
+      "type": "number",
+      "title": "Crop at most",
+      "default": 35,
+      "group": "Photos",
+      "description": "A photo that would lose more than this to fill the screen shows whole, over a blurred copy of itself.",
+      "min": 0,
+      "max": 100,
+      "step": 5,
+      "unit": "%"
+    },
+    {
+      "key": "cropFocus",
+      "type": "select",
+      "title": "Keep in view when cropping",
+      "default": "Upper part",
+      "group": "Photos",
+      "description": "Upper part keeps heads in the picture.",
+      "options": [
+        "Top",
+        "Upper part",
+        "Center"
+      ]
+    },
+    {
+      "key": "clock",
+      "type": "select",
+      "title": "Clock",
+      "default": "12 hour",
+      "group": "Clock and weather",
+      "description": "Shows the date and time.",
+      "options": [
+        "Off",
+        "12 hour",
+        "24 hour"
+      ]
+    },
+    {
+      "key": "weatherEntity",
+      "type": "entity",
+      "title": "Weather",
+      "default": "",
+      "group": "Clock and weather",
+      "description": "A Home Assistant weather entity. Leave empty to hide.",
+      "domains": [
+        "weather"
+      ]
+    },
+    {
+      "key": "airEntity",
+      "type": "entity",
+      "title": "Air quality",
+      "default": "",
+      "group": "Clock and weather",
+      "description": "A Home Assistant sensor that gives the US air quality index. Leave empty to hide.",
+      "domains": [
+        "sensor",
+        "air_quality"
+      ]
+    },
+    {
+      "key": "showDate",
+      "type": "boolean",
+      "title": "Show when photos were taken",
+      "default": true,
+      "group": "Photo details",
+      "description": "In the lower right corner."
+    },
+    {
+      "key": "showPlace",
+      "type": "boolean",
+      "title": "Show where photos were taken",
+      "default": true,
+      "group": "Photo details",
+      "description": "The city, when the album shares locations."
+    }
+  ]
+}

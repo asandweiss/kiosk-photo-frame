@@ -1,0 +1,13 @@
+Kiosk Photo Frame
+
+Based in part on kiosk-satellite-google-photos (https://github.com/iantrich/kiosk-satellite-google-photos, commit
+38750f86545764c62b4098de58a427805aab7701) by Coffmad, Ian Richardson, modem158 and contributors, under the Apache
+License 2.0. The album reader, JSON reader, photo decoder and drawing code were changed, and the choice of photos,
+pairing, saved photos, clock, weather and air quality were rewritten.
+
+sdk/ and tools/ come from the Kiosk Satellite plugin SDK (https://github.com/jxlarrea/kiosk-satellite-plugins), Apache
+License 2.0. tools/test.py was changed to run this plugin's tests.
+
+assets/regular.ttf and assets/medium.ttf are Google Sans, reduced to Latin letters and two weights, under the SIL Open
+Font License 1.1 in assets/font-license.txt. Google Sans is a trademark of Google LLC. This project is not affiliated
+with or endorsed by Google.
