@@ -2,12 +2,12 @@
   "schemaVersion": 1,
   "id": "kiosk-photo-frame",
   "name": "Kiosk Photo Frame",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "apiVersion": 1,
   "minAndroidSdk": 24,
   "minAppVersion": "2026.12.34",
   "entryClass": "kiosk.plugins.photoframe.PhotoFramePlugin",
-  "description": "Shows a shared Google Photos album as your screensaver, laid out like a Nest display: a large clock with the date, weather and air quality, and when and where each photo was taken. Vertical photos from the same day stand side by side. Photos from around today's date come up more often. Photos are saved on the display, so it keeps going without the internet.",
+  "description": "Shows a shared Google Photos album as your screensaver, laid out like a Nest display: a large clock with the date, weather, and when and where each photo was taken. Vertical photos from the same day stand side by side. Photos from around today's date come up more often. Photos are saved on the display, so it keeps going without the internet.",
   "author": "Kiosk Photo Frame",
   "license": "Apache-2.0",
   "icon": "icon.png",
@@ -189,15 +189,14 @@
       ]
     },
     {
-      "key": "airEntity",
+      "key": "houseEntity",
       "type": "entity",
-      "title": "Air quality",
+      "title": "House status",
       "default": "",
       "group": "Clock and weather",
-      "description": "A Home Assistant sensor that gives the US air quality index. Leave empty to hide.",
+      "description": "A Home Assistant sensor whose text shows as a badge, such as Garage open. Start the text with alert|, warn| or good| for red, amber or green. Nothing shows while it is empty. Leave empty to hide.",
       "domains": [
-        "sensor",
-        "air_quality"
+        "sensor"
       ]
     },
     {

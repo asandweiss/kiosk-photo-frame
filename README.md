@@ -3,7 +3,8 @@
 A screensaver for [Kiosk Satellite](https://github.com/jxlarrea/kiosk-satellite) that shows a shared Google Photos album
 the way a smart display does.
 
-- A large clock with the date, the weather and the air quality, read from Home Assistant
+- A large clock with the date and the weather from Home Assistant
+- A badge for the one thing about the house worth knowing, such as an open garage. Nothing shows when all is well
 - When and where each photo was taken
 - Vertical photos side by side, from the same day when there are any
 - More photos from around today's date in past years
@@ -17,8 +18,21 @@ Needs Kiosk Satellite 2026.12.34 or later.
 1. In Google Photos, open the album, choose **Share**, then **Create link**, and copy the link.
 2. In Kiosk Satellite, open **Plugin Manager**, turn on **Enable Plugins**, choose **Add plugin** and paste this
    repository's address.
-3. Turn on **Kiosk Photo Frame**, open it and paste the album link. Choose the weather and air quality entities.
+3. Turn on **Kiosk Photo Frame**, open it and paste the album link. Choose the weather entity, and a house status sensor if you have one.
 4. In **Screensaver**, choose **Photos (Kiosk Photo Frame)** as the mode.
+
+## House status
+
+The badge shows the text of any one Home Assistant sensor, so Home Assistant decides what matters most. A template sensor
+can do it:
+
+```jinja
+{% if is_state('cover.garage', 'open') %}alert|Garage open
+{% elif is_state('alarm_control_panel.home', 'armed_night') %}good|Alarm on
+{% else %}{% endif %}
+```
+
+`alert` is red, `warn` amber, `good` green and no word is gray.
 
 ## Good to know
 
