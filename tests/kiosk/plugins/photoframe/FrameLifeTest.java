@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: Apache-2.0
+package kiosk.plugins.photoframe;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicLong;
+import me.jxl.kiosk.plugins.OverlayFactory;
+import me.jxl.kiosk.plugins.PluginHost;
+
+/** The plugin from start to stop, with a pretend kiosk, internet and clock. */
+final class FrameLifeTest {
+    private FrameLifeTest() {}
+
+    static final class Net implements Http {
+        volatile boolean down;
+        volatile int photoStatus = 200;
+        volatile String[] items;
+        final List<String> photos = new CopyOnWriteArrayList<>();
+        final List<String> albums = new CopyOnWriteArrayList<>();
+        final List<String> places = new CopyOnWriteArrayList<>();
+
+        @Override public Response request(String url, String form, int max) throws IOException {
+            if (down) throw new java.net.UnknownHostException("offline");
+            if (url.equals(FrameTest.LINK)) return new Response(200, FrameTest.SHARE, new byte[0]);
+            if (url.endsWith("snAcKc")) { albums.add(url); return new Response(200, url, FrameTest.page(null, items)); }
+            if (url.endsWith("fDcn4b")) {
+                places.add(form);
+                String inner = "[[1,2,3,4,5,6,7,8,9,10,11,12,13,[null,null,[[null,[[\"Houston, TX\",null,1]]]]]]]";
+                return new Response(200, url, (")]}'\n[[\"wrb.fr\",\"fDcn4b\"," + Json.quote(inner) + "]]").getBytes(StandardCharsets.UTF_8));
+            }
+            photos.add(url);
+            return new Response(photoStatus, url, new byte[1000]);
+        }
+    }
+
+    static final class Host implements PluginHost {
+        final File dir;
+        final List<String> commands = new CopyOnWriteArrayList<>();
+        final List<String> events = new CopyOnWriteArrayList<>();
+        volatile String status = "";
+        volatile SlideView.Factory factory;
+        volatile boolean touch, closes;
+
+        Host(File dir) { this.dir = dir; }
+        @Override public void publishScreensaverView(String key, String title, OverlayFactory f, boolean touch, boolean alarms, boolean closes) {
+            factory = (SlideView.Factory) f; this.touch = touch; this.closes = closes;
+        }
+        @Override public void subscribe(String event) { events.add(event); }
+        @Override public void unsubscribe(String event) { events.remove(event); }
+        @Override public void executeCommand(String command, Map<String, Object> arguments, CommandCallback callback) {
+            commands.add(command);
+            Map<String, Object> info = new HashMap<>();
+            info.put("screenWidth", 1280); info.put("screenHeight", 800);
+            callback.onResult(true, command.equals("getDeviceInfo") ? info : false, null);
+        }
+        @Override public void haCall(Map<String, Object> message, CommandCallback callback) { throw new AssertionError("Never sends anything to Home Assistant"); }
+        @Override public String assetPath(String name) { return name; }
+        @Override public String dataDirectory() { return dir.getPath(); }
+        @Override public void status(String message, boolean error) { status = message; }
+        @Override public void showWindow(String a, String b, String c) { throw new AssertionError("No window"); }
+        @Override public void hideWindow() {}
+        @Override public void log(String message) {}
+    }
+
+    static final class Screen implements Stage.Display {
+        final List<Stage.Scene> scenes = new CopyOnWriteArrayList<>();
+        volatile Stage.Hud hud;
+        @Override public void show(Stage.Scene scene) { scenes.add(scene); }
+        @Override public void hud(Stage.Hud next) { hud = next; }
+        Stage.Scene last() { return scenes.get(scenes.size() - 1); }
+        String ids() { return ids(last()); }
+        static String ids(Stage.Scene s) { return s.current == null ? s.message : s.current.slide.first.id + (s.current.second == null ? "" : "+" + s.current.slide.second.id); }
+    }
+
+    static final Stage.Decoder DECODER = (image, w, h, fill) -> new Stage.Picture(null, null, w, h, fill);
+
+    static PhotoFramePlugin plugin(Net net, AtomicLong skip) {
+        return new PhotoFramePlugin(net, net, DECODER, new Random(5)) { @Override long now() { return System.currentTimeMillis() + skip.get(); } };
+    }
+
+    static Map<String, Object> settings() {
+        Map<String, Object> s = new HashMap<>();
+        s.put("albumLinks", FrameTest.LINK);
+        s.put("interval", 600);
+        s.put("weatherEntity", "weather.home");
+        return s;
+    }
+
+    static void next(PhotoFramePlugin plugin, Screen screen, String command) throws Exception {
+        int before = screen.scenes.size();
+        plugin.execute(command, Collections.<String, Object>emptyMap());
+        FrameTest.await(() -> screen.scenes.size() > before, command + " changes the photo");
+    }
+
+    static void run() throws Exception {
+        File dir = FrameTest.temp();
+        try {
+            Net net = new Net();
+            String[] items = new String[24];
+            for (int i = 0; i < 24; i++) {
+                boolean tall = i % 3 != 0;
+                items[i] = FrameTest.item("N" + i + "x", tall ? 3000 : 4000, tall ? 4000 : 3000, FrameTest.date(2020 + i / 6, 3, 1 + i % 6, i % 20), "");
+            }
+            net.items = items;
+            AtomicLong skip = new AtomicLong();
+            Host host = new Host(dir);
+            PhotoFramePlugin plugin = plugin(net, skip);
+            plugin.start(host, settings());
+            FrameTest.check(host.touch && host.closes, "Takes every touch and closes itself");
+            FrameTest.check(host.events.containsAll(Arrays.asList("screensaver.state", "screen.state", "ha.entity.weather.home")), "Listens: " + host.events);
+            Screen screen = new Screen();
+            plugin.stage.attach(screen);
+            FrameTest.await(() -> screen.last().current != null, "A photo shows: " + host.status);
+            plugin.stage.resized(1280, 800);
+            FrameTest.await(() -> host.status.startsWith("24 photos."), "Status: " + host.status);
+            FrameTest.check(screen.last().current.captions.get(0).endsWith(", Houston"), "Caption: " + screen.last().current.captions);
+            plugin.onEvent("ks.ha.entity.weather.home", FrameTest.snapshot("sunny", "temperature", 64));
+            FrameTest.check(screen.hud.clock == 12 && screen.hud.readings.temperature == 64, "Weather arrives");
+
+            List<String> seen = new ArrayList<>(Collections.singletonList(screen.ids()));
+            boolean pair = false, alone = false;
+            for (int i = 0; i < 8; i++) {
+                next(plugin, screen, "next");
+                seen.add(screen.ids());
+                Stage.Layer layer = screen.last().current;
+                if (layer.second != null) {
+                    pair = true;
+                    FrameTest.check(!layer.stacked && layer.first.width < 900 && layer.captions.size() == 2, "Side by side, half size, two captions");
+                    FrameTest.check(layer.slide.first.tall() && layer.slide.second.tall(), "Both tall");
+                } else alone = true;
+            }
+            FrameTest.check(pair && alone, "Pairs and single photos: " + seen);
+            for (int i = 7; i >= 0; i--) { next(plugin, screen, "previous"); FrameTest.check(screen.ids().equals(seen.get(i)), "Back to the same slide"); }
+            for (int i = 1; i <= 8; i++) { next(plugin, screen, "next"); FrameTest.check(screen.ids().equals(seen.get(i)), "And forward again"); }
+
+            // Saved photos are not downloaded twice.
+            int downloads = net.photos.size();
+            FrameTest.check(new HashSet<>(net.photos).size() == downloads, "Nothing is downloaded twice");
+
+            // The internet goes away: saved photos carry on, and the status says so.
+            net.down = true;
+            skip.addAndGet(60_000);
+            for (int i = 0; i < 12; i++) {
+                next(plugin, screen, "next");
+                FrameTest.check(screen.last().current != null, "Saved photos keep showing");
+            }
+            FrameTest.await(() -> host.status.contains("No internet"), "Status: " + host.status);
+            FrameTest.check(net.photos.size() == downloads, "No downloads while offline");
+            net.down = false;
+            skip.addAndGet(PhotoFramePlugin.OFFLINE_MS + 1);
+            for (int i = 0; i < 12; i++) next(plugin, screen, "next");
+            FrameTest.check(net.photos.size() > downloads, "Downloads again once it is back");
+
+            // Turned upright: pairs of wide photos, one above the other.
+            plugin.stage.resized(800, 1280);
+            boolean stacked = false;
+            for (int i = 0; i < 12 && !stacked; i++) {
+                next(plugin, screen, "next");
+                Stage.Layer layer = screen.last().current;
+                FrameTest.check(layer.second == null || layer.stacked && layer.slide.first.wide(), "Upright pairs are stacked");
+                stacked = layer.second != null;
+            }
+            FrameTest.check(stacked, "Stacked pairs");
+
+            // Turning off captions and pairs redraws at once.
+            Map<String, Object> plain = settings();
+            plain.put("showDate", false);
+            plain.put("showPlace", false);
+            plain.put("pairs", false);
+            plain.put("clock", "Off");
+            plugin.configure(plain);
+            FrameTest.await(() -> screen.last().current.captions.isEmpty() && screen.last().current.second == null && screen.hud.clock == 0, "Settings apply");
+
+            // The album is only checked when due, and photos taken out of it leave the display.
+            int checks = net.albums.size();
+            FrameTest.check(checks == 1, "Checked once so far: " + checks);
+            net.items = Arrays.copyOf(items, 20);
+            skip.addAndGet(4 * 3_600_000L);
+            next(plugin, screen, "next");
+            FrameTest.await(() -> host.status.startsWith("20 photos."), "Status: " + host.status);
+            for (String name : new File(dir, "photos").list()) for (int i = 20; i < 24; i++) FrameTest.check(!name.startsWith(FrameTest.id("N" + i + "x")), "Removed photo deleted");
+            plugin.stop();
+            int scenes = screen.scenes.size();
+            Thread.sleep(80);
+            FrameTest.check(screen.scenes.size() == scenes, "Quiet after stopping");
+
+            // Restarted without internet: the saved album and photos are enough.
+            net.down = true;
+            Host again = new Host(dir);
+            PhotoFramePlugin second = plugin(net, new AtomicLong());
+            Screen later = new Screen();
+            second.stage.attach(later);
+            second.start(again, settings());
+            FrameTest.await(() -> later.last().current != null, "Starts offline: " + again.status);
+            FrameTest.await(() -> again.status.contains("could not be checked: no internet"), "Status: " + again.status);
+
+            // While on screen it moves on by itself, and rests while the screen is off.
+            Map<String, Object> fast = settings();
+            fast.put("interval", 5);
+            second.configure(fast);
+            second.onEvent("ks.screensaver.view", Collections.<String, Object>singletonMap("view", PhotoFramePlugin.MODE));
+            second.onEvent("ks.screensaver.state", Collections.<String, Object>singletonMap("active", true));
+            int shown = later.scenes.size();
+            long end = System.currentTimeMillis() + 9000;
+            while (later.scenes.size() < shown + 1 && System.currentTimeMillis() < end) Thread.sleep(20);
+            FrameTest.check(later.scenes.size() > shown, "Advances by itself");
+            second.stop();
+
+            // Bad photos are skipped, and a bad link explains itself.
+            FrameTest.delete(dir);
+            dir.mkdirs();
+            Net broken = new Net();
+            broken.items = items;
+            broken.photoStatus = 404;
+            Host third = new Host(dir);
+            PhotoFramePlugin fails = plugin(broken, new AtomicLong());
+            Screen message = new Screen();
+            fails.stage.attach(message);
+            fails.start(third, settings());
+            FrameTest.await(() -> third.status.contains("HTTP 404"), "Status: " + third.status);
+            FrameTest.check(message.last().current == null, "A message, not a crash");
+            Map<String, Object> bad = settings();
+            bad.put("albumLinks", "https://example.com/album");
+            fails.configure(bad);
+            FrameTest.await(() -> third.status.contains("Use a Google Photos share link"), "Status: " + third.status);
+            bad.put("albumLinks", "");
+            fails.configure(bad);
+            FrameTest.await(() -> message.last().message != null && message.last().message.contains("Paste your"), "Setup message");
+            fails.stop();
+            for (Thread t : Thread.getAllStackTraces().keySet()) FrameTest.check(!t.getName().startsWith(PhotoFramePlugin.ID) || !t.isAlive() || waitFor(t), "Threads end");
+        } finally {
+            FrameTest.delete(dir);
+        }
+    }
+
+    private static boolean waitFor(Thread t) throws InterruptedException { t.join(2000); return !t.isAlive(); }
+}

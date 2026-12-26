@@ -1,0 +1,302 @@
+// SPDX-License-Identifier: Apache-2.0
+package kiosk.plugins.photoframe;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BooleanSupplier;
+import me.jxl.kiosk.plugins.OverlayFactory;
+import me.jxl.kiosk.plugins.PluginHost;
+
+/** The album reader, the choice of photos, saving, the overlay's words and the plugin's whole life, without a device. */
+public final class FrameTest {
+    static final TimeZone UTC = TimeZone.getTimeZone("UTC");
+    static final long DAY = 86_400_000L;
+    static final String LINK = "https://photos.app.goo.gl/abc123", KEY = "Sharekey_0123-abc";
+    static final String SHARE = "https://photos.google.com/share/AF1QipAlbumIdentifier0123456789?key=" + KEY;
+    static final String LH3 = "https://lh3.googleusercontent.com/pw/";
+
+    static void check(boolean ok, String message) { if (!ok) throw new AssertionError(message); }
+
+    static void await(BooleanSupplier ok, String message) throws InterruptedException {
+        long end = System.nanoTime() + 5_000_000_000L;
+        while (!ok.getAsBoolean() && System.nanoTime() < end) Thread.sleep(5);
+        check(ok.getAsBoolean(), message);
+    }
+
+    static long date(int year, int month, int day, int hour) {
+        Calendar c = new GregorianCalendar(UTC);
+        c.clear();
+        c.set(year, month - 1, day, hour, 0, 0);
+        return c.getTimeInMillis();
+    }
+
+    static String id(String name) { return ("AF1Qip" + name + "00000000000000000000").substring(0, 26); }
+
+    static Album.Photo photo(String name, int w, int h, long taken) { return new Album.Photo(id(name), LH3 + id(name), w, h, taken, 0, KEY); }
+
+    static File temp() throws IOException {
+        File dir = File.createTempFile("frame", "");
+        dir.delete();
+        dir.mkdirs();
+        return dir;
+    }
+
+    static void delete(File file) {
+        File[] inside = file.listFiles();
+        if (inside != null) for (File f : inside) delete(f);
+        file.delete();
+    }
+
+    public static void main(String[] args) throws Exception {
+        Locale.setDefault(Locale.US);
+        TimeZone.setDefault(UTC);
+        addresses();
+        reading();
+        words();
+        readings();
+        apart();
+        rounds();
+        aroundToday();
+        pairs();
+        swipingBack();
+        newPhotos();
+        saving();
+        FrameLifeTest.run();
+        System.out.println("FrameTest passed");
+    }
+
+    static void addresses() throws Exception {
+        for (String ok : new String[] {LINK, SHARE, LH3 + "x=w10-h10-rw"}) check(Http.allowed(new java.net.URL(ok)), "Allowed: " + ok);
+        for (String bad : new String[] {"http://photos.google.com/share/x", "https://accounts.google.com/", "https://photos.google.com.evil.example/",
+            "https://evil.example/", "https://photos.google.com:8443/", "https://me@photos.google.com/", "http://10.0.0.1/"}) {
+            check(!Http.allowed(new java.net.URL(bad)), "Refused: " + bad);
+        }
+        for (String bad : new String[] {"http://photos.app.goo.gl/a", "https://photos.google.com/album/x", "https://example.com/share/x", "file:///etc/hosts", "https://photos.google.com"}) {
+            try { Album.validate(bad); throw new AssertionError("Accepted " + bad); } catch (IllegalArgumentException expected) { }
+        }
+        check(Album.links(" a,b\n a ").equals(Arrays.asList("a", "b")), "Links split");
+    }
+
+    static String item(String name, int w, int h, long taken, String extra) {
+        String id = id(name);
+        return "[\"" + id + "\",[\"" + LH3 + id + "\"," + w + "," + h + ",null,\"x]\",[[1,[2]]]]," + taken + ",\"hash\",-21600000,1000,[\"a\"],[[2]],2" + extra + "]";
+    }
+
+    static byte[] page(String token, String... items) {
+        String inner = "[null,[" + String.join(",", items) + "]," + (token == null ? "\"\"" : Json.quote(token)) + "]";
+        return (")]}'\n\n[[\"wrb.fr\",\"snAcKc\"," + Json.quote(inner) + ",null,null,null,\"generic\"]]").getBytes(StandardCharsets.UTF_8);
+    }
+
+    static void reading() throws Exception {
+        List<String> forms = new ArrayList<>();
+        Http http = (url, form, max) -> {
+            if (url.equals(LINK)) return new Http.Response(200, SHARE, "<html></html>".getBytes(StandardCharsets.UTF_8));
+            forms.add(java.net.URLDecoder.decode(form, "UTF-8"));
+            return new Http.Response(200, url, forms.size() == 1
+                ? page("next-1", item("Old", 800, 600, date(1935, 2, 18, 12), ""), item("Video", 800, 600, 5, ",{\"76647426\":[1]}"))
+                : page(null, item("New", 3000, 4000, date(2026, 12, 25, 3), ",{\"146008172\":[1]}"), item("Old", 800, 600, 1, "")));
+        };
+        List<Album.Photo> album = new Album(http).load(LINK);
+        check(album.size() == 2, "Two photos, no video and no repeat: " + album.size());
+        check(album.get(0).taken == date(1935, 2, 18, 12), "A date before 1970 is read");
+        check(album.get(1).day() == Math.floorDiv(date(2026, 12, 24, 21), DAY), "The day is the one where it was taken");
+        check(album.get(1).tall() && album.get(0).wide(), "Shapes");
+        check(forms.size() == 2 && forms.get(1).contains("next-1") && forms.get(0).contains(KEY), "Every page is asked for");
+        Http failing = (url, form, max) -> url.equals(LINK) ? new Http.Response(200, SHARE, new byte[0])
+            : form.contains("next") ? new Http.Response(500, url, new byte[0]) : new Http.Response(200, url, page("next", item("Old", 8, 6, 1, "")));
+        try { new Album(failing).load(LINK); throw new AssertionError("Half an album accepted"); } catch (IOException expected) { }
+        StringBuilder deep = new StringBuilder();
+        for (int i = 0; i < 100_000; i++) deep.append('[');
+        try { Json.parse(deep.toString()); throw new AssertionError("Too deep"); } catch (IllegalArgumentException expected) { }
+        check("Paris, France".equals(Places.parse("[[1,2,3,4,5,6,7,8,9,10,11,12,13,[null,null,[[null,[[\"Paris, France\",null,1]]]]]]]")), "Place read");
+        check(Places.parse("[[1]]").isEmpty() && Places.city("Houston, TX").equals("Houston"), "No place, and the city alone");
+    }
+
+    static void words() {
+        long now = date(2026, 12, 26, 16) + 40 * 60_000L;
+        TimeZone houston = TimeZone.getTimeZone("America/Chicago");
+        check(Overlay.time(now, 12, houston).equals("10:40") && Overlay.date(now, houston).equals("Sat, Dec 26"), "Clock in Houston");
+        check(Overlay.time(date(2026, 1, 1, 21), 12, UTC).equals("9:00") && Overlay.time(date(2026, 1, 1, 21), 24, UTC).equals("21:00"), "Both formats");
+        check(Overlay.untilNextMinute(date(2026, 1, 1, 1) + 45_000, UTC) == 15_000, "Next minute");
+        Album.Photo old = photo("Old", 8, 6, date(1935, 2, 18, 12));
+        check(Overlay.caption(old, true, "Houston").equals("Feb 18, 1935, Houston"), "Caption: " + Overlay.caption(old, true, "Houston"));
+        check(Overlay.caption(old, false, "Houston").equals("Houston") && Overlay.caption(old, true, "").equals("Feb 18, 1935"), "Either part alone");
+        check(Overlay.caption(photo("None", 8, 6, Album.Photo.UNDATED), true, "").isEmpty(), "No date, no caption");
+        check(Lines.wrap("one two three", 7, String::length).equals(Arrays.asList("one two", "three")), "Messages wrap");
+    }
+
+    static Map<String, Object> snapshot(String state, Object... attributes) {
+        Map<String, Object> out = new HashMap<>(), a = new HashMap<>();
+        for (int i = 0; i < attributes.length; i += 2) a.put((String) attributes[i], attributes[i + 1]);
+        out.put("status", "available");
+        out.put("state", state);
+        out.put("attributes", a);
+        return out;
+    }
+
+    static void readings() {
+        Readings r = Readings.from(snapshot("sunny", "temperature", 63.6), snapshot("13"));
+        check(r.condition.equals("sunny") && r.temperature == 64 && r.air == 13, "Readings");
+        r = Readings.from(snapshot("unavailable", "temperature", 63.6), snapshot("unknown"));
+        check(r.condition.isEmpty() && r.temperature == null && r.air == null, "Nothing shows without a reading");
+        check(Readings.from(null, snapshot("bad")).air == null, "A reading that is not a number");
+        check(Readings.problem("Weather", "weather.x", null).contains("waiting") && Readings.problem("Weather", "", null).isEmpty(), "Notes");
+        check(Overlay.airColor(50) != Overlay.airColor(51) && Overlay.airColor(300) != Overlay.airColor(301), "Air colors");
+    }
+
+    static long day(int y, int m, int d) { return Math.floorDiv(date(y, m, d, 0), DAY); }
+
+    static void apart() {
+        check(Deck.apart(day(1987, 12, 30), day(2026, 1, 2)) == 3, "Across New Year");
+        check(Deck.apart(day(1950, 12, 26), day(2026, 12, 26)) == 0, "Same day, other year");
+        check(Deck.apart(day(2024, 2, 28), day(2025, 3, 1)) <= 2 && Deck.apart(day(2025, 6, 1), day(2026, 12, 1)) == 183, "Others");
+    }
+
+    static void rounds() {
+        Deck deck = new Deck(new Random(1));
+        List<Album.Photo> all = new ArrayList<>();
+        for (int i = 0; i < 50; i++) all.add(photo("P" + i + "x", 4000, 3000, date(2020, 6, 1, 0)));
+        deck.album(all);
+        String last = "";
+        for (int round = 0; round < 5; round++) {
+            Set<String> seen = new HashSet<>();
+            for (int i = 0; i < 50; i++) {
+                Deck.Slide slide = deck.draw(date(2026, 12, 26, 0), UTC, 0.33, 7, true, p -> true);
+                check(slide.second == null && seen.add(slide.first.id), "Each photo once a round");
+                check(!slide.first.id.equals(last), "Never twice in a row");
+                last = slide.first.id;
+                deck.shown(slide);
+            }
+        }
+        check(deck.draw(0, UTC, 0.33, 7, true, p -> false) == null, "Nothing usable");
+        String only = all.get(7).id;
+        check(deck.draw(0, UTC, 0, 7, true, p -> p.id.equals(only)).first.id.equals(only), "Only usable photos");
+    }
+
+    static void aroundToday() {
+        Deck deck = new Deck(new Random(2));
+        List<Album.Photo> all = new ArrayList<>();
+        for (int i = 0; i < 1000; i++) all.add(photo("P" + i + "x", 4000, 3000, i < 40 ? date(1980 + i, 12, 24, 0) : date(2020, 6, 1, 0)));
+        deck.album(all);
+        long now = date(2026, 12, 26, 0);
+        check(deck.around(now, UTC, 7) == 40, "Counted");
+        int near = 0;
+        Set<String> seen = new HashSet<>();
+        for (int i = 0; i < 90; i++) {
+            Deck.Slide s = deck.draw(now, UTC, 1 / 3.0, 7, null, p -> true);
+            if (s.first.day() % 1 == 0 && Deck.apart(s.first.day(), day(2026, 12, 26)) <= 7) near++;
+            check(seen.add(s.first.id), "No repeats while there are others");
+        }
+        check(near > 18 && near < 42, "About a third from around today: " + near);
+        for (int i = 0; i < 400; i++) deck.draw(now, UTC, 1 / 3.0, 7, null, p -> true);
+        near = 0;
+        for (int i = 0; i < 60; i++) if (Deck.apart(deck.draw(now, UTC, 1, 7, null, p -> true).first.day(), day(2026, 12, 26)) <= 7) near++;
+        check(near == 0, "Each at most once a day: " + near);
+        check(Deck.apart(deck.draw(now + DAY, UTC, 1, 7, null, p -> true).first.day(), day(2026, 12, 27)) <= 7, "Back the next day");
+    }
+
+    static void pairs() {
+        long t = date(2026, 12, 24, 12);
+        Album.Photo first = photo("First", 3000, 4000, t), burst = photo("Burst", 3000, 4000, t + 5000), evening = photo("Evening", 3000, 4000, t + 8 * 3_600_000L);
+        Album.Photo next = photo("NextDay", 3000, 4000, t + 13 * 3_600_000L), wide = photo("Wide", 4000, 3000, t + 60_000), far = photo("Far", 3000, 4000, t - 900 * DAY);
+        check(partner(first, burst, evening, next, wide, far) == evening, "Same day, but not the same moment");
+        check(partner(first, burst, next, wide, far) == burst, "The same moment before another day");
+        check(partner(first, next, wide, far) == next, "Then the closest in time");
+        check(partner(first, wide, far) == far, "However far");
+        check(partner(first, wide) == null, "Never a wide one beside a tall one");
+        Deck.Slide slide = new Deck.Slide(evening, first);
+        check(slide.first == first && slide.second == evening, "Earlier photo on the left");
+        check(partner(photo("NoDate", 3000, 4000, Album.Photo.UNDATED), far) == far, "Without a date, the next one");
+    }
+
+    static Album.Photo partner(Album.Photo first, Album.Photo... others) {
+        for (int seed = 0; ; seed++) {
+            Deck deck = new Deck(new Random(seed));
+            List<Album.Photo> all = new ArrayList<>(Arrays.asList(others));
+            all.add(first);
+            deck.album(all);
+            // Until the shuffle happens to start with the photo asked about.
+            boolean[] started = {false};
+            Deck.Slide s = deck.draw(date(2026, 6, 1, 0), UTC, 0, 0, true, p -> {
+                if (p == first) started[0] = true;
+                return started[0];
+            });
+            if (s.first == first || s.second == first) return s.first == first ? s.second : s.first;
+        }
+    }
+
+    static void swipingBack() {
+        Deck deck = new Deck(new Random(3));
+        List<Album.Photo> all = new ArrayList<>();
+        for (int i = 0; i < 200; i++) all.add(photo("P" + i + "x", 3000, 4000, date(2020, 1, 1, 0) + i * DAY / 3));
+        deck.album(all);
+        List<Deck.Slide> seen = new ArrayList<>();
+        for (int i = 0; i < 60; i++) {
+            Deck.Slide s = deck.draw(0, UTC, 0, 0, true, p -> true);
+            deck.shown(s);
+            seen.add(s);
+        }
+        for (int i = 58; i >= 10; i--) check(deck.back() == seen.get(i), "The same pair again, " + i);
+        check(deck.back() == null, "Fifty remembered");
+        for (int i = 11; i < 60; i++) check(deck.forward() == seen.get(i), "And forward");
+        check(deck.forward() == null, "Up to the newest");
+    }
+
+    static void newPhotos() {
+        Deck deck = new Deck(new Random(4));
+        List<Album.Photo> all = new ArrayList<>();
+        for (int i = 0; i < 1000; i++) all.add(photo("P" + i + "x", 4000, 3000, date(2020, 6, 1, 0)));
+        deck.album(all);
+        Set<String> seen = new HashSet<>();
+        for (int i = 0; i < 300; i++) seen.add(deck.draw(0, UTC, 0, 0, null, p -> true).first.id);
+        List<Album.Photo> later = new ArrayList<>(all.subList(1, 1000));
+        Album.Photo added = photo("Fresh", 4000, 3000, date(2026, 12, 26, 0));
+        later.add(added);
+        deck.album(later);
+        int found = -1;
+        for (int i = 0; i < 400; i++) {
+            String id = deck.draw(0, UTC, 0, 0, null, p -> true).first.id;
+            check(seen.add(id), "A new album list does not start the round over");
+            if (id.equals(added.id)) found = i;
+        }
+        check(found >= 0 && found <= 61, "A new photo comes up soon: " + found);
+    }
+
+    static void saving() throws Exception {
+        File dir = temp();
+        try {
+            Store store = new Store(dir);
+            store.limit(1000);
+            for (int i = 0; i < 4; i++) { store.write(id("S" + i + "x"), 100, 50, new byte[300]); Thread.sleep(15); }
+            check(store.count() == 3 && store.bytes() == 900 && !store.has(id("S0x")), "The oldest makes way");
+            check(store.read(id("S1x"), 100, 50, false).length == 300 && store.read(id("S1x"), 200, 50, false) == null
+                && store.read(id("S1x"), 200, 50, true) != null, "Sizes");
+            Thread.sleep(15);
+            store.place(id("S1x"), "Houston, TX\n");
+            store.saveAlbum(LINK, Arrays.asList(photo("S1x", 8, 6, date(1935, 1, 1, 0)), photo("S2x", 8, 6, Album.Photo.UNDATED)));
+            new java.io.FileOutputStream(new File(dir, "photos/" + id("Cut") + ".9x9.photo.part")).close();
+            store = new Store(dir);
+            store.limit(1000);
+            check(store.count() == 3 && new File(dir, "photos").list().length == 3, "Found again, without the cut download");
+            check("Houston, TX".equals(store.place(id("S1x"))) && store.place("other") == null, "Places too");
+            List<Album.Photo> album = store.loadAlbum(LINK);
+            check(album.size() == 2 && album.get(0).taken == date(1935, 1, 1, 0) && !album.get(1).dated() && album.get(0).key.equals(KEY), "Album list");
+            check(store.loadAlbum("other").isEmpty(), "Not for another link");
+            check(!new String(java.nio.file.Files.readAllBytes(new File(dir, "album.txt").toPath()), "UTF-8").contains(LINK), "The link itself is not written");
+            store.write(id("S5x"), 100, 50, new byte[300]);
+            check(store.has(id("S1x")) && !store.has(id("S2x")), "Order of use survives a restart");
+            store.keepOnly(Collections.singleton(id("S1x")));
+            check(store.count() == 1, "Photos that left the album go");
+            store.limit(0);
+            check(store.count() == 0 && store.bytes() == 0, "Off clears it");
+            store.write("../../evil", 1, 1, new byte[1]);
+            check(store.count() == 0, "Names are checked");
+            new Store(null).write(id("S1x"), 1, 1, new byte[1]);
+        } finally {
+            delete(dir);
+        }
+    }
+}
