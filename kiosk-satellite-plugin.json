@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "kiosk-photo-frame",
   "name": "Kiosk Photo Frame",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "apiVersion": 1,
   "minAndroidSdk": 24,
   "minAppVersion": "2026.12.34",
@@ -195,6 +195,25 @@
       "default": "",
       "group": "Clock and weather",
       "description": "A Home Assistant sensor whose text shows as a badge, such as Garage open. Start the text with alert|, warn| or good| for red, amber or green. Nothing shows while it is empty. Leave empty to hide.",
+      "domains": [
+        "sensor"
+      ]
+    },
+    {
+      "key": "showEvents",
+      "type": "boolean",
+      "title": "Show what photos are of",
+      "default": true,
+      "group": "Photo details",
+      "description": "Holidays, the description typed in Google Photos, and birthdays, trips and other events from the list below."
+    },
+    {
+      "key": "notesEntity",
+      "type": "entity",
+      "title": "Names and events list",
+      "default": "",
+      "group": "Photo details",
+      "description": "A Home Assistant sensor listing who is in each photo and what was going on. Google does not share names, so they stay in your home. Leave empty to show none.",
       "domains": [
         "sensor"
       ]

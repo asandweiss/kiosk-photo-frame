@@ -5,7 +5,9 @@ the way a smart display does.
 
 - A large clock with the date and the weather from Home Assistant
 - A badge for the one thing about the house worth knowing, such as an open garage. Nothing shows when all is well
-- When and where each photo was taken
+- When and where each photo was taken, who is in it, and what was going on
+- Holidays by themselves, and the description of a photo when it has one in Google Photos
+- Near copies are recognized by how they look, so two shots of one moment do not fill the screen or come up twice
 - Vertical photos side by side, from the same day when there are any
 - More photos from around today's date in past years
 - Photos saved on the display, so it keeps going when the internet does not
@@ -34,6 +36,13 @@ can do it:
 
 `alert` is red, `warn` amber, `good` green and no word is gray.
 
+## Names and events
+
+Google shows the names of the people in a photo only to the album's owner, so the plugin cannot read them. It can take
+them from a list you keep in Home Assistant instead, along with birthdays, trips and other events. Choose its sensor under
+**Names and events list**. [Notes.java](src/kiosk/plugins/photoframe/Notes.java) describes the format. Without a list,
+holidays and Google Photos descriptions still show.
+
 ## Good to know
 
 - **The album link is a key.** Anyone who has it can see the album. It is stored only in the plugin's settings on your
@@ -41,8 +50,8 @@ can do it:
   Removing the plugin deletes them.
 - **What it contacts:** `photos.app.goo.gl`, `photos.google.com` and `lh3.googleusercontent.com`. Every other address is
   refused.
-- **Home Assistant is only read,** and only the two entities you choose.
-- **Permissions:** `screensaver` to draw, `host.read` for the screen state and the two entities, and `host.control` only
+- **Home Assistant is only read,** and only the entities you choose.
+- **Permissions:** `screensaver` to draw, `host.read` for the screen state and those entities, and `host.control` only
   to close the screensaver when you tap.
 - **It is unofficial.** Google has no public way to read a shared album, so the plugin reads the album's web page as a
   browser would. If Google changes that page, saved photos keep showing but new ones stop until the plugin is updated.
