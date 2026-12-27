@@ -42,6 +42,26 @@ public final class Preview {
         AwtPen pen = new AwtPen(sheet, assets);
         for (int i = 0; i < sky.length; i++) Sky.draw(pen, sky[i], i * 80 + 12, 22, 56);
         ImageIO.write(sheet, "png", new File(out, "sky.png"));
+        songs(assets, out);
+    }
+
+    /** What is playing, with and without a notice, a long title, no cover, and an upright screen. */
+    static void songs(File assets, File out) throws Exception {
+        BufferedImage cover = new BufferedImage(200, 200, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = cover.createGraphics();
+        g.setPaint(new GradientPaint(0, 0, new Color(0x7B3FA0), 200, 200, new Color(0xE8862E))); g.fillRect(0, 0, 200, 200);
+        g.setColor(new Color(0xFFE08A)); g.fillOval(60, 60, 80, 80);
+        TimeZone zone = TimeZone.getTimeZone("America/Chicago");
+        long now = 1798383600000L;
+        Readings calm = new Readings("sunny", 64, "", ""), open = new Readings("sunny", 64, "Kitchen door unlocked", Readings.WARN);
+        Song song = new Song("Evening Garden", "The Paper Lanterns", "", true, cover);
+        Song longer = new Song("A Very Long Song Title That Goes On And On (Live at the Theater, Remastered)", "First Singer, Second Singer, Third Singer & The Orchestra", "", false, null);
+        java.util.List<String> place = java.util.Arrays.asList("Beach trip", "Dec 24, 2026, San Juan Capistrano");
+        frame(assets, new File(out, "song.png"), 1280, 800, false, now, zone, calm, place, song);
+        frame(assets, new File(out, "song-notice.png"), 1280, 800, false, now, zone, open, place, song);
+        frame(assets, new File(out, "song-long.png"), 1280, 800, false, now, zone, open, place, longer);
+        frame(assets, new File(out, "song-upright.png"), 800, 1280, false, now, zone, open, place, song);
+        frame(assets, new File(out, "song-upright-long.png"), 1080, 2340, false, now, zone, calm, place, longer);
     }
 
     static void night(File assets, File out, int[] size, Readings readings, long now) throws Exception {
@@ -59,7 +79,9 @@ public final class Preview {
         ImageIO.write(image, "png", out);
     }
 
-    static void frame(File assets, File out, int w, int h, boolean pair, long now, TimeZone zone, Readings readings, java.util.List<String> captions) throws Exception {
+    static void frame(File assets, File out, int w, int h, boolean pair, long now, TimeZone zone, Readings readings, java.util.List<String> captions) throws Exception { frame(assets, out, w, h, pair, now, zone, readings, captions, null); }
+
+    static void frame(File assets, File out, int w, int h, boolean pair, long now, TimeZone zone, Readings readings, java.util.List<String> captions, Song song) throws Exception {
         BufferedImage image = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
         Graphics2D g = image.createGraphics();
         g.setPaint(new GradientPaint(0, 0, new Color(0xE9EDE6), 0, h, new Color(0x7D98A6)));
@@ -73,7 +95,7 @@ public final class Preview {
         AwtPen pen = new AwtPen(image, assets);
         Overlay.shade(pen, w, h);
         Overlay.captions(pen, w, h, captions, 255);
-        Overlay.clock(pen, w, h, now, zone, 12, readings, readings.status.startsWith("Garage") || readings.status.endsWith("unlocked"));
+        Overlay.clock(pen, w, h, now, zone, 12, readings, readings.status.startsWith("Garage") || readings.status.endsWith("unlocked"), song, Overlay.captionsLeft(pen, w, h, captions));
         if (pair || w < h) Controls.sound(pen, w, h, w < h, 20);
         ImageIO.write(image, "png", out);
     }

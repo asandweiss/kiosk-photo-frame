@@ -56,6 +56,7 @@ final class FrameLifeTest {
         volatile SlideView.Factory factory;
         volatile boolean touch, closes, music;
         volatile double volume = 60;
+        volatile String art = "one";
         final List<Map<String, Object>> calls = new CopyOnWriteArrayList<>();
 
         Host(File dir) { this.dir = dir; }
@@ -70,6 +71,7 @@ final class FrameLifeTest {
             if (command.equals("setVolume")) volume = Double.parseDouble((String) arguments.get("percent"));
             if (command.equals("getVolume")) { callback.onResult(true, volume, null); return; }
             if (command.equals("getNowPlaying")) { callback.onResult(true, Collections.singletonMap("playing", music), null); return; }
+            if (command.equals("getPlayerArtwork")) { callback.onResult(art != null, art == null ? null : Collections.singletonMap("data", art), null); return; }
             if (command.equals("getLightLevel")) { callback.onResult(true, Collections.singletonMap("lux", 0.7), null); return; }
             info.put("screenWidth", 1280); info.put("screenHeight", 800);
             callback.onResult(true, command.equals("getDeviceInfo") ? info : false, null);
@@ -309,6 +311,32 @@ final class FrameLifeTest {
         }
     }
 
+    static Map<String, Object> playing(boolean playing, String title, String artist) {
+        Map<String, Object> state = new HashMap<>();
+        state.put("active", true); state.put("playing", playing); state.put("title", title); state.put("artist", artist); state.put("artwork", true);
+        return state;
+    }
+
+    static void songs(PhotoFramePlugin plugin, Host host, Screen screen) throws Exception {
+        plugin.covers = text -> "picture " + text;
+        FrameTest.check(host.events.contains("player.state") && screen.hud.song == null, "Quiet at first");
+        plugin.onEvent("ks.player.state", playing(true, "First", "Singer"));
+        FrameTest.check(screen.hud.song.title.equals("First") && screen.hud.song.artist.equals("Singer"), "A song shows at once");
+        FrameTest.await(() -> "picture one".equals(screen.hud.song.cover), "Its cover follows");
+        host.art = "two";
+        plugin.onEvent("ks.player.state", playing(true, "Second", "Singer"));
+        FrameTest.check(screen.hud.song.title.equals("Second") && !"picture one".equals(screen.hud.song.cover), "Never the cover of the song before");
+        FrameTest.await(() -> "picture two".equals(screen.hud.song.cover), "The next cover");
+        plugin.onEvent("ks.player.state", playing(false, "Second", "Singer"));
+        FrameTest.check(screen.hud.song != null, "A short silence keeps it");
+        plugin.onEvent("ks.player.state", playing(true, "Second", "Singer"));
+        Thread.sleep(4_500);
+        FrameTest.check(screen.hud.song != null, "Playing again keeps it");
+        plugin.onEvent("ks.player.state", playing(false, "Second", "Singer"));
+        FrameTest.await(() -> screen.hud.song == null, "Paused music goes away");
+        FrameTest.check(Song.from(Collections.singletonMap("playing", true)) == null && Song.from(playing(true, null, "Station")).title.equals("Station"), "Odd players");
+    }
+
     static void run() throws Exception {
         twins();
         quick();
@@ -338,6 +366,7 @@ final class FrameLifeTest {
             FrameTest.check(screen.last().current.captions.get(0).endsWith(", Houston"), "Caption: " + screen.last().current.captions);
             plugin.onEvent("ks.ha.entity.weather.home", FrameTest.snapshot("sunny", "temperature", 64));
             FrameTest.check(screen.hud.clock == 12 && screen.hud.readings.temperature == 64, "Weather arrives");
+            songs(plugin, host, screen);
 
             List<String> seen = new ArrayList<>(Collections.singletonList(screen.ids()));
             boolean pair = false, alone = false;

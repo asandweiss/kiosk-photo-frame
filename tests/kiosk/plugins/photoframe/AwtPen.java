@@ -48,6 +48,13 @@ final class AwtPen implements Pen {
         g.setColor(new Color(argb, true));
         g.fill(path);
     }
+    public void cover(Object picture, float left, float top, float size, float radius) {
+        Shape before = g.getClip();
+        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+        g.clip(new RoundRectangle2D.Float(left, top, size, size, radius * 2, radius * 2));
+        g.drawImage((BufferedImage) picture, Math.round(left), Math.round(top), Math.round(size), Math.round(size), null);
+        g.setClip(before);
+    }
     public void shade(float w, float top, float bottom, int argb) {
         g.setPaint(new GradientPaint(0, top, new Color(argb & 0xFFFFFF, true), 0, bottom, new Color(argb, true)));
         g.fill(new Rectangle2D.Float(0, top, w, bottom - top));
