@@ -265,6 +265,11 @@ public class PhotoFramePlugin implements KioskPlugin {
         fetchers = Executors.newFixedThreadPool(4, task -> thread(task, "fetch"));
         SlideView.Touch touch = new SlideView.Touch() {
             @Override public void hold() { held = true; cancel(); }
+            @Override public void dark(boolean now) {
+                PluginHost h = PhotoFramePlugin.this.host;
+                if (h != null) h.log((now ? "Dark, only the clock: " : "Light, photos again: ") + stage.lux() + " lx");
+                if (now) hold(); else release();
+            }
             @Override public void release() { held = false; resume(); }
             @Override public void turned(Stage.Layer to) { held = false; swiped(() -> follow(to)); }
             @Override public void turn(int side) { held = false; swiped(() -> run(side > 0 ? Step.TURN : Step.TURN_BACK, currentGeneration())); }
@@ -286,6 +291,11 @@ public class PhotoFramePlugin implements KioskPlugin {
         host.subscribe("screensaver.state");
         host.subscribe("screensaver.view");
         host.subscribe("screen.state");
+        // Kiosk Satellite's own reading, which also knows sensors that Android hides, or a Home Assistant sensor chosen there.
+        host.subscribe("device.light");
+        host.executeCommand("getLightLevel", Collections.<String, Object>emptyMap(), (ok, data, error) -> {
+            if (ok && data instanceof Map) light(((Map<?, ?>) data).get("lux"));
+        });
         host.executeCommand("isScreensaverActive", Collections.<String, Object>emptyMap(), (ok, data, error) -> {
             if (ok) { screensaverActive = Boolean.TRUE.equals(data); update(); }
         });
@@ -495,6 +505,8 @@ public class PhotoFramePlugin implements KioskPlugin {
         } else if (event.equals("ks.screensaver.view")) {
             view = payload.get("view") instanceof String ? (String) payload.get("view") : null;
             update();
+        } else if (event.equals("ks.device.light")) {
+            light(payload.get("lux"));
         } else if (event.equals("ks.screen.state")) {
             boolean on = !Boolean.FALSE.equals(payload.get("on"));
             if (on == screenOn) return;
@@ -512,6 +524,8 @@ public class PhotoFramePlugin implements KioskPlugin {
             onWorker(this::publishStatus);
         }
     }
+
+    private void light(Object lux) { if (lux instanceof Number) stage.light(((Number) lux).floatValue()); }
 
     /** Listens to the chosen Home Assistant entities. */
     private void follow() {

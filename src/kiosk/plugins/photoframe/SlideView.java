@@ -17,10 +17,6 @@ import android.graphics.RectF;
 import android.graphics.Region;
 import android.graphics.Shader;
 import android.graphics.Typeface;
-import android.hardware.Sensor;
-import android.hardware.SensorEvent;
-import android.hardware.SensorEventListener;
-import android.hardware.SensorManager;
 import android.net.ConnectivityManager;
 import android.os.Build;
 import android.os.SystemClock;
@@ -44,6 +40,9 @@ final class SlideView extends View implements Stage.Display {
     interface Touch {
         /** A finger took hold of the photo, so it must not change by itself. */
         void hold();
+
+        /** Only the clock shows now, or the photos are back. */
+        void dark(boolean now);
 
         /** The finger let go without turning. */
         void release();
@@ -113,8 +112,6 @@ final class SlideView extends View implements Stage.Display {
     private String heading = "";
     private long windowUsed;
     private final Runnable tidy = this::tidy;
-    private final SensorManager sensors;
-    private final Sensor lightSensor;
     private boolean listening;
     private Dusk dusk = new Dusk(false);
     /** The room is dark, so a clock on black replaces the photos. night is how far the one has faded into the other. */
@@ -122,15 +119,6 @@ final class SlideView extends View implements Stage.Display {
     private float night;
     private ValueAnimator fading;
     private final Runnable look = this::look;
-    private final SensorEventListener light = new SensorEventListener() {
-        @Override public void onSensorChanged(SensorEvent event) {
-            if (event.values.length == 0) return;
-            dusk.reading(event.values[0]);
-            look();
-        }
-
-        @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
-    };
 
     SlideView(Context context, Stage stage, Typeface regular, Typeface medium, Touch touch) {
         super(context);
@@ -144,8 +132,6 @@ final class SlideView extends View implements Stage.Display {
         ViewConfiguration rules = ViewConfiguration.get(context);
         slop = rules.getScaledTouchSlop();
         flick = 350 * context.getResources().getDisplayMetrics().density;
-        sensors = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
-        lightSensor = sensors == null ? null : sensors.getDefaultSensor(Sensor.TYPE_LIGHT);
     }
 
     /** The photo follows the finger, with its neighbor right beside it. A tap closes the screensaver. */
@@ -265,19 +251,17 @@ final class SlideView extends View implements Stage.Display {
 
     private Controls.Door about(Stage.Hud from) { return aboutLock ? from.lock : from.door; }
 
-    /** Reads the light sensor only while the photos are on screen and someone wants the clock in the dark. */
+    /** Minds the light only while the photos are on screen and someone wants the clock in the dark. */
     private void listen() {
-        boolean want = visible && hud.night.on && lightSensor != null;
+        boolean want = visible && hud.night.on;
         if (want == listening) return;
         listening = want;
         removeCallbacks(look);
         if (want) {
             dusk = new Dusk(dark);
-            sensors.registerListener(light, lightSensor, SensorManager.SENSOR_DELAY_NORMAL);
-        } else {
-            sensors.unregisterListener(light);
-            if (!hud.night.on && dark) darken(false);
-        }
+            dusk.reading(stage.lux());
+            look();
+        } else if (!hud.night.on && dark) darken(false);
     }
 
     private void look() {
@@ -297,8 +281,7 @@ final class SlideView extends View implements Stage.Display {
 
     private void darken(boolean next) {
         dark = next;
-        if (next) touch.hold();
-        else touch.release();
+        touch.dark(next);
         sync();
         if (fading != null) fading.cancel();
         fading = ValueAnimator.ofFloat(night, next ? 1 : 0);
@@ -422,6 +405,14 @@ final class SlideView extends View implements Stage.Display {
     }
 
     @Override
+    public void light(float lux) {
+        post(() -> {
+            dusk.reading(lux);
+            look();
+        });
+    }
+
+    @Override
     public void refresh() {
         post(() -> {
             sync();
@@ -500,7 +491,7 @@ final class SlideView extends View implements Stage.Display {
         if (fading != null) fading.cancel();
         if (dark) {
             dark = false;
-            touch.release();
+            touch.dark(false);
         }
         night = 0;
         removeCallbacks(sync);

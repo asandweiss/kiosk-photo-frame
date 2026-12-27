@@ -180,6 +180,9 @@ final class Stage {
 
         void hud(Hud hud);
 
+        /** How light the room is now. */
+        default void light(float lux) {}
+
         /** A video arrived, or the sound changed. */
         default void refresh() {}
 
@@ -191,6 +194,8 @@ final class Stage {
     private volatile Scene scene = Scene.message("Loading photos...");
     private volatile Around around = Around.NONE;
     private volatile Hud hud = Hud.NONE;
+    /** How light the room is, or -1 while unknown. */
+    private volatile float lux = -1;
     private volatile int width;
     private volatile int height;
     private volatile Runnable resizeListener = () -> {};
@@ -228,6 +233,13 @@ final class Stage {
         hud = next;
         for (Display display : displays) display.hud(next);
     }
+
+    synchronized void light(float now) {
+        lux = now;
+        for (Display display : displays) display.light(now);
+    }
+
+    float lux() { return lux; }
 
     void videos(Function<Album.Photo, File> finder) { videos = finder; }
 
