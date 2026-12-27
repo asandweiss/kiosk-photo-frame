@@ -136,15 +136,18 @@ final class Stage {
 
     /** The clock and readings, and the doors the badge can open a window about. */
     static final class Hud {
-        static final Hud NONE = new Hud(0, Readings.NONE, Controls.Door.NONE, Controls.Door.NO_LOCK, Night.OFF);
+        static final Hud NONE = new Hud(0, Readings.NONE, Controls.Door.NONE, Controls.Door.NO_LOCK, Night.OFF, null);
         final int clock;
         final Readings readings;
         final Controls.Door door;
         final Controls.Door lock;
         final Night night;
+        /** What this display is playing, or null. */
+        final Song song;
 
-        Hud(int clock, Readings readings, Controls.Door door, Controls.Door lock, Night night) {
+        Hud(int clock, Readings readings, Controls.Door door, Controls.Door lock, Night night, Song song) {
             this.night = night;
+            this.song = song;
             this.clock = clock;
             this.readings = readings;
             this.door = door;

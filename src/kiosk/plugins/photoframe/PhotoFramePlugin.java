@@ -97,6 +97,7 @@ public class PhotoFramePlugin implements KioskPlugin {
         final String door;
         final String lock;
         final Stage.Night night;
+        final boolean music;
 
         Config(Map<String, Object> s) {
             StringBuilder joined = new StringBuilder();
@@ -130,6 +131,7 @@ public class PhotoFramePlugin implements KioskPlugin {
             door = garage.startsWith("cover.") ? garage : "";
             night = new Stage.Night(!Boolean.FALSE.equals(s.get("darkClock")), (float) number(s, "darkLux", 3, 1, 50),
                 (float) number(s, "darkLevel", 40, 5, 100) / 100);
+            music = !Boolean.FALSE.equals(s.get("showMusic"));
             String bolt = entity(s, "lockEntity");
             lock = bolt.startsWith("lock.") ? bolt : "";
         }
@@ -185,6 +187,13 @@ public class PhotoFramePlugin implements KioskPlugin {
     private final Object readingsLock = new Object();
     /** The newest snapshot of each Home Assistant entity being followed, null until one arrives. */
     private final Map<String, Map<String, Object>> followed = new LinkedHashMap<>();
+
+    /** What this display plays, or null. Guarded by readingsLock, as is the count of its changes. */
+    private Song song;
+    private int musicTurn;
+    private static final long SONG_STAYS = 4_000;
+    /** Turns a cover into a picture. Tests replace it. */
+    java.util.function.Function<String, Object> covers = PhotoFramePlugin::decodeCover;
 
     private final Videos videos;
     private volatile boolean metered;
@@ -295,6 +304,11 @@ public class PhotoFramePlugin implements KioskPlugin {
         host.subscribe("device.light");
         host.executeCommand("getLightLevel", Collections.<String, Object>emptyMap(), (ok, data, error) -> {
             if (ok && data instanceof Map) light(((Map<?, ?>) data).get("lux"));
+        });
+        // The player that belongs to this display, whatever Kiosk Satellite plays through.
+        host.subscribe("player.state");
+        host.executeCommand("getNowPlaying", Collections.<String, Object>emptyMap(), (ok, data, error) -> {
+            if (ok && data instanceof Map) music((Map<?, ?>) data);
         });
         host.executeCommand("isScreensaverActive", Collections.<String, Object>emptyMap(), (ok, data, error) -> {
             if (ok) { screensaverActive = Boolean.TRUE.equals(data); update(); }
@@ -507,6 +521,8 @@ public class PhotoFramePlugin implements KioskPlugin {
             update();
         } else if (event.equals("ks.device.light")) {
             light(payload.get("lux"));
+        } else if (event.equals("ks.player.state")) {
+            music(payload);
         } else if (event.equals("ks.screen.state")) {
             boolean on = !Boolean.FALSE.equals(payload.get("on"));
             if (on == screenOn) return;
@@ -522,6 +538,75 @@ public class PhotoFramePlugin implements KioskPlugin {
             }
             if (isNotes(event.substring(("ks." + ENTITY).length()))) readNotes();
             onWorker(this::publishStatus);
+        }
+    }
+
+    /** Between two songs the player may say for a moment that nothing plays, so the last one stays a little. */
+    private void music(Map<?, ?> state) {
+        Song next = Song.from(state);
+        synchronized (readingsLock) {
+            int turn = ++musicTurn;
+            if (next == null) {
+                if (song != null) later(SONG_STAYS, () -> {
+                    synchronized (readingsLock) {
+                        if (turn != musicTurn) return;
+                        song = null;
+                        publishHud();
+                    }
+                });
+                return;
+            }
+            if (next.same(song)) {
+                if (next.covered && !song.covered) song = next;
+                else return;
+            } else song = next;
+            publishHud();
+            // Asked again a little later, because a player may still have the cover of the song before.
+            if (next.covered) for (long wait : new long[] {0, 2_500, 8_000}) later(wait, () -> cover(next));
+        }
+    }
+
+    private void cover(Song of) {
+        PluginHost h = host;
+        synchronized (readingsLock) { if (h == null || !of.same(song)) return; }
+        h.executeCommand("getPlayerArtwork", Collections.<String, Object>emptyMap(), (ok, data, error) -> {
+            Object text = ok && data instanceof Map ? ((Map<?, ?>) data).get("data") : null;
+            if (text instanceof String) onWorker(() -> {
+                Object picture = covers.apply((String) text);
+                synchronized (readingsLock) {
+                    if (picture == null || !of.same(song)) return;
+                    song = song.with(picture);
+                    publishHud();
+                }
+            });
+        });
+    }
+
+    private void later(long delayMs, Runnable task) {
+        ScheduledExecutorService w = worker;
+        if (stopped || w == null) return;
+        try {
+            w.schedule(() -> { if (!stopped) task.run(); }, delayMs, TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException stopping) {
+            // Nothing left to do.
+        }
+    }
+
+    /** A cover no larger than it is drawn, or null when it cannot be read. */
+    private static Object decodeCover(String base64) {
+        try {
+            byte[] image = android.util.Base64.decode(base64, android.util.Base64.DEFAULT);
+            android.graphics.BitmapFactory.Options options = new android.graphics.BitmapFactory.Options();
+            options.inJustDecodeBounds = true;
+            android.graphics.BitmapFactory.decodeByteArray(image, 0, image.length, options);
+            int side = Math.min(options.outWidth, options.outHeight);
+            if (side <= 0) return null;
+            options.inJustDecodeBounds = false;
+            options.inSampleSize = 1;
+            while (side / (options.inSampleSize * 2) >= 160) options.inSampleSize *= 2;
+            return android.graphics.BitmapFactory.decodeByteArray(image, 0, image.length, options);
+        } catch (IllegalArgumentException | OutOfMemoryError unreadable) {
+            return null;
         }
     }
 
@@ -601,7 +686,7 @@ public class PhotoFramePlugin implements KioskPlugin {
         if (state.equals("closed") || state.equals("opening")) closing.clear();
         if (bolt.equals("locked") || bolt.equals("unlocking")) locking.clear();
         stage.hud(new Stage.Hud(c.clock, Readings.from(followed.get(c.weather), followed.get(c.house)), new Controls.Door(state, closing.asked, closing.refused),
-            new Controls.Door(bolt, locking.asked, locking.refused, true), c.night));
+            new Controls.Door(bolt, locking.asked, locking.refused, true), c.night, c.music ? song : null));
     }
 
     /** Caller holds readingsLock. An entity's state, or empty when there is none. */

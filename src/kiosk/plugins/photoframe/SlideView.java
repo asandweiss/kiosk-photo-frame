@@ -6,11 +6,14 @@ import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorMatrix;
 import android.graphics.ColorMatrixColorFilter;
 import android.graphics.LinearGradient;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
@@ -581,7 +584,12 @@ final class SlideView extends View implements Stage.Display {
             }
             Overlay.captions(pen, width, height, current.current.captions, (int) Math.round(255 * shown));
         }
-        badge = Overlay.clock(pen, width, height, now, zone, hud.clock, hud.readings, hud.action() != null);
+        float free = width;
+        if (hud.song != null && current.current != null) {
+            free = Overlay.captionsLeft(pen, width, height, current.current.captions);
+            if (current.previous != null && now - current.fadeStart < current.fadeMs) free = Math.min(free, Overlay.captionsLeft(pen, width, height, current.previous.captions));
+        }
+        badge = Overlay.clock(pen, width, height, now, zone, hud.clock, hud.readings, hud.action() != null, hud.song, free);
         Deck.Slide playing = playing();
         if (playing != null && drag == 0) Controls.sound(pen, width, height, stage.loud(playing), stage.volume());
         pen.canvas = null;
@@ -685,6 +693,10 @@ final class SlideView extends View implements Stage.Display {
         private final Paint shadePaint = new Paint();
         private final Path path = new Path();
         private float shadeTop = -1, shadeBottom;
+        private final Paint coverPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        private final Matrix placed = new Matrix();
+        private Bitmap shaded;
+        private BitmapShader coverShader;
         Canvas canvas;
 
         CanvasPen(Typeface regularFace, Typeface mediumFace) {
@@ -735,6 +747,21 @@ final class SlideView extends View implements Stage.Display {
             ink.setStyle(Paint.Style.FILL);
             ink.setColor(argb);
             canvas.drawPath(path, ink);
+        }
+
+        @Override public void cover(Object picture, float left, float top, float size, float radius) {
+            Bitmap bitmap = (Bitmap) picture;
+            if (coverShader == null || shaded != bitmap) {
+                shaded = bitmap;
+                coverShader = new BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+            }
+            // The middle of a picture that is not square.
+            float scale = size / Math.min(bitmap.getWidth(), bitmap.getHeight());
+            placed.setScale(scale, scale);
+            placed.postTranslate(left + (size - bitmap.getWidth() * scale) / 2, top + (size - bitmap.getHeight() * scale) / 2);
+            coverShader.setLocalMatrix(placed);
+            coverPaint.setShader(coverShader);
+            canvas.drawRoundRect(left, top, left + size, top + size, radius, radius, coverPaint);
         }
 
         @Override public void shade(float width, float top, float bottom, int argb) {

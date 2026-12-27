@@ -14,7 +14,7 @@ import java.util.TimeZone;
  */
 final class Overlay {
     private static final int WHITE = 0xFFFFFFFF;
-    private static final float EDGE = 8.7f, TIME = 12.6f, DATE = 3.9f, CAPTION = 2.5f, CAPTION_STEP = 3.5f, EVENT = 3.3f, EVENT_STEP = 4.4f;
+    private static final float EDGE = 8.7f, TIME = 12.6f, DATE = 3.9f, CAPTION = 2.5f, CAPTION_STEP = 3.5f, EVENT = 3.3f, EVENT_STEP = 4.4f, COVER = 8.2f;
     /** Starts a line that names an event, which stands larger above the photo's own line. */
     static final String EVENT_LINE = "\u0001";
 
@@ -69,8 +69,11 @@ final class Overlay {
         pen.shade(width, height - 45 * Math.min(width, height) / 100f, height, 0x78000000);
     }
 
-    /** Returns where the house badge is, as left, top, right and bottom, or null without one. arrow marks it as a button. */
-    static float[] clock(Pen pen, int width, int height, long now, TimeZone zone, int clock, Readings readings, boolean arrow) {
+    /**
+     * Returns where the house badge is, as left, top, right and bottom, or null without one. arrow marks it as a button.
+     * song is what this display plays, or null, and free is where the captions beside it begin.
+     */
+    static float[] clock(Pen pen, int width, int height, long now, TimeZone zone, int clock, Readings readings, boolean arrow, Song song, float free) {
         float unit = Math.min(width, height) / 100f, shadow = 0.9f * unit;
         float left = EDGE * unit, base = height - EDGE * unit;
         if (clock != 0) {
@@ -82,16 +85,22 @@ final class Overlay {
         boolean weather = !readings.condition.isEmpty() || readings.temperature != null;
         // The house badge stands under the temperature. An upright screen has no room beside the captions, so it goes on top.
         boolean badge = !readings.status.isEmpty(), above = height > width;
-        float line = base - (badge && !above ? 6f : 2.1f) * unit;
+        // The song stands below both, on the line the clock stands on.
+        float lift = song == null || above ? 0 : COVER * unit + 1.7f * unit;
+        float line = base - (badge && !above ? 6f : lift > 0 ? 0.4f : 2.1f) * unit - lift;
+        float end = left;
         if (weather) {
             float x = left;
             if (Sky.draw(pen, readings.condition, x, line - 4.6f * unit, 5.8f * unit)) x += 6.7f * unit;
             if (readings.temperature != null) pen.text(readings.temperature + "\u00b0", x, line, 5 * unit, false, WHITE, shadow);
+            end = x + (readings.temperature == null ? 0 : pen.measure(readings.temperature + "\u00b0", 5 * unit, false)) + 3 * unit;
         }
+        // An upright screen has room to the right of the weather, and nothing else stands there.
+        if (song != null) song(pen, song, above ? end : left, base + 0.7f * unit, above ? width - 6 * unit : Math.max(free - 3 * unit, left + 34 * unit), unit);
         if (!badge) return null;
         float size = 3.1f * unit, wide = pen.measure(readings.status, size, true) + (arrow ? 5.6f : 3.6f) * unit;
         if (above) left = EDGE * unit;
-        float bottom = above ? base - (clock != 0 ? 19.5f : weather ? 9 : 0) * unit : base + (weather ? 0.7f : -2) * unit;
+        float bottom = above ? base - (clock != 0 ? 19.5f : weather ? 9 : 0) * unit : base + (weather || lift > 0 ? 0.7f : -2) * unit - lift;
         pen.pill(left, bottom - 4.9f * unit, left + wide, bottom, 1.1f * unit, badgeColor(readings.level));
         int ink = readings.level.equals(Readings.WARN) ? 0xFF202124 : WHITE;
         pen.text(readings.status, left + 1.8f * unit, bottom - 1.4f * unit, size, true, ink, 0);
@@ -101,6 +110,38 @@ final class Overlay {
             pen.line(x - arm, y + arm, x, y, 0.4f * unit, ink);
         }
         return new float[] {left, bottom - 4.9f * unit, left + wide, bottom};
+    }
+
+    /** The cover, and beside it the title and the artist, up to right at most. */
+    private static void song(Pen pen, Song song, float left, float bottom, float right, float unit) {
+        float size = COVER * unit, top = bottom - size, shadow = 0.9f * unit;
+        if (song.cover != null) pen.cover(song.cover, left, top, size, 0.9f * unit);
+        else {
+            // A note until the cover arrives, or when there is none.
+            pen.pill(left, top, left + size, bottom, 0.9f * unit, 0xCC3C4043);
+            float x = left + 0.33f * size, y = top + 0.72f * size;
+            pen.circle(x, y, 0.1f * size, WHITE);
+            pen.circle(x + 0.32f * size, y - 0.06f * size, 0.1f * size, WHITE);
+            pen.line(x + 0.08f * size, y, x + 0.08f * size, y - 0.42f * size, 0.05f * size, WHITE);
+            pen.line(x + 0.4f * size, y - 0.06f * size, x + 0.4f * size, y - 0.48f * size, 0.05f * size, WHITE);
+            pen.line(x + 0.08f * size, y - 0.42f * size, x + 0.4f * size, y - 0.48f * size, 0.09f * size, WHITE);
+        }
+        float x = left + size + 1.7f * unit, room = right - x;
+        if (song.artist.isEmpty()) pen.text(fit(pen, song.title, 3.1f * unit, room), x, top + 0.62f * size, 3.1f * unit, true, WHITE, shadow);
+        else {
+            pen.text(fit(pen, song.title, 3.1f * unit, room), x, top + 0.44f * size, 3.1f * unit, true, WHITE, shadow);
+            pen.text(fit(pen, song.artist, 2.6f * unit, room), x, top + 0.86f * size, 2.6f * unit, false, WHITE, shadow);
+        }
+    }
+
+    /** Where the captions begin, from the left, or the whole width without any. */
+    static float captionsLeft(Pen pen, int width, int height, List<String> lines) {
+        float unit = Math.min(width, height) / 100f, widest = 0;
+        for (String line : lines) {
+            boolean event = line.startsWith(EVENT_LINE);
+            widest = Math.max(widest, pen.measure(event ? line.substring(EVENT_LINE.length()) : line, (event ? EVENT : CAPTION) * unit, true));
+        }
+        return widest == 0 ? width - 5 * unit : width - 8.2f * unit - Math.min(widest, width - 80 * unit);
     }
 
     /**

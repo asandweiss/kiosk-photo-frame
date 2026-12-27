@@ -18,6 +18,9 @@ interface Pen {
     /** A filled shape through x, y pairs. */
     void shape(float[] points, int argb);
 
+    /** A square picture with rounded corners. */
+    void cover(Object picture, float left, float top, float size, float radius);
+
     /** A shade from clear at the top to the color at the bottom, across the whole width. */
     void shade(float width, float top, float bottom, int argb);
 }
