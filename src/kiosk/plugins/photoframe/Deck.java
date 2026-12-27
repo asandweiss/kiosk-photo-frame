@@ -105,24 +105,38 @@ final class Deck {
      * pairs horizontal ones, for a portrait screen, and null pairs nothing.
      */
     Slide draw(long now, TimeZone zone, double share, int days, Boolean pairTall, Predicate<Album.Photo> usable) {
+        Album.Photo first = pick(now, zone, share, days, false, usable);
+        if (first == null) return null;
+        Album.Photo second = pairTall == null ? null : partner(first, pairTall, photo -> !photo.video && usable.test(photo));
+        if (second != null) take(second);
+        return new Slide(first, second);
+    }
+
+    /** The next video, picked the same way, in rounds of its own. */
+    Album.Photo video(long now, TimeZone zone, double share, int days, Predicate<Album.Photo> usable) {
+        return pick(now, zone, share, days, true, usable);
+    }
+
+    private Album.Photo pick(long now, TimeZone zone, double share, int days, boolean video, Predicate<Album.Photo> allowed) {
+        Predicate<Album.Photo> usable = photo -> photo.video == video && allowed.test(photo);
         prepareNear(now, zone, share > 0 ? days : -1);
         Album.Photo first = null;
         if (!near.isEmpty() && random.nextDouble() < share) first = last(near, usable);
         if (first == null) first = last(round, usable);
         if (first == null) {
-            // Everything usable has been shown: start the next round.
-            round.clear();
-            round.addAll(all);
-            Collections.shuffle(round, random);
+            // Everything usable of this kind has been shown: start its next round.
+            round.removeIf(photo -> photo.video == video);
+            List<Album.Photo> again = new ArrayList<>();
+            for (Album.Photo photo : all) if (photo.video == video) again.add(photo);
+            Collections.shuffle(again, random);
+            round.addAll(again);
             Slide before = trail.isEmpty() ? null : trail.get(trail.size() - 1);
             first = last(round, photo -> usable.test(photo) && (before == null || !before.holds(photo.id)));
             if (first == null) first = last(round, usable);
             if (first == null) return null;
         }
         take(first);
-        Album.Photo second = pairTall == null ? null : partner(first, pairTall, usable);
-        if (second != null) take(second);
-        return new Slide(first, second);
+        return first;
     }
 
     /** Another partner for a photo whose first one will not do. Null when it should show alone. */
@@ -219,8 +233,11 @@ final class Deck {
         return index >= 0 && index < trail.size() ? trail.get(index) : null;
     }
 
-    /** Puts a new slide right after the one on screen. */
-    void insert(Slide slide) { trail.add(at + 1, slide); }
+    /** Puts a new slide this many turns after the one on screen, or last when there are fewer. */
+    void insert(int turns, Slide slide) { trail.add(Math.min(trail.size(), at + turns), slide); }
+
+    /** How many slides wait after the one on screen. */
+    int ahead() { return trail.size() - 1 - at; }
 
     /** Puts a new slide in line after the ones already waiting. */
     void add(Slide slide) { trail.add(slide); }

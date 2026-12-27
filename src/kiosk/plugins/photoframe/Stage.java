@@ -4,6 +4,7 @@ package kiosk.plugins.photoframe;
 import android.graphics.Bitmap;
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -79,17 +80,43 @@ final class Stage {
         }
     }
 
-    /** The slides on either side of one, ready to follow a finger. Either may be null while it loads. */
+    /** The slides on either side of one, nearest first, ready to follow a finger as fast as it goes. */
     static final class Around {
-        static final Around NONE = new Around(null, null, null);
+        static final Around NONE = new Around(null, Collections.<Layer>emptyList(), Collections.<Layer>emptyList());
         final Layer center;
+        /** The nearest on each side, or null while it loads. */
         final Layer before;
         final Layer after;
+        private final List<Layer> earlier;
+        private final List<Layer> later;
 
-        Around(Layer center, Layer before, Layer after) {
+        Around(Layer center, List<Layer> earlier, List<Layer> later) {
             this.center = center;
-            this.before = before;
-            this.after = after;
+            this.earlier = earlier;
+            this.later = later;
+            before = earlier.isEmpty() ? null : earlier.get(0);
+            after = later.isEmpty() ? null : later.get(0);
+        }
+
+        int ahead() { return later.size(); }
+
+        /** The same line of slides seen from another one in it, or null when that one is not in it. */
+        Around from(Deck.Slide slide) {
+            if (center == null) return null;
+            if (center.slide == slide) return this;
+            for (int side = 0; side < 2; side++) {
+                List<Layer> toward = side == 0 ? later : earlier, away = side == 0 ? earlier : later;
+                for (int i = 0; i < toward.size(); i++) {
+                    if (toward.get(i).slide != slide) continue;
+                    List<Layer> passed = new ArrayList<>();
+                    for (int j = i - 1; j >= 0; j--) passed.add(toward.get(j));
+                    passed.add(center);
+                    passed.addAll(away);
+                    List<Layer> rest = new ArrayList<>(toward.subList(i + 1, toward.size()));
+                    return side == 0 ? new Around(toward.get(i), passed, rest) : new Around(toward.get(i), rest, passed);
+                }
+            }
+            return null;
         }
     }
 
@@ -122,6 +149,9 @@ final class Stage {
 
         /** A video arrived, or the sound changed. */
         default void refresh() {}
+
+        /** The worker has caught up with one slide the view turned to by itself. */
+        default void followed() {}
     }
 
     private final List<Display> displays = new CopyOnWriteArrayList<>();
@@ -185,6 +215,8 @@ final class Stage {
         volume = level;
         refresh();
     }
+
+    void followed() { for (Display display : displays) display.followed(); }
 
     void refresh() { for (Display display : displays) display.refresh(); }
 

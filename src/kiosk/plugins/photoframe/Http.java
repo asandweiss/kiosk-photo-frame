@@ -11,6 +11,8 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** The network calls the plugin makes. Tests replace it with canned responses. */
 interface Http {
@@ -51,18 +53,18 @@ interface Http {
             && url.getHost().toLowerCase(Locale.ROOT).endsWith(".googlevideo.com");
     }
 
-    /** HttpURLConnection client. One request at a time. */
+    /** HttpURLConnection client, for any number of threads. */
     final class Default implements Http {
         /** Google serves the album page only to browsers. */
         private static final String USER_AGENT =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
         private static final int MAX_REDIRECTS = 5;
-        private volatile HttpURLConnection active;
+        /** The requests in progress, which may be several. */
+        private final Set<HttpURLConnection> active = ConcurrentHashMap.newKeySet();
 
         @Override
         public void abort() {
-            HttpURLConnection connection = active;
-            if (connection != null) connection.disconnect();
+            for (HttpURLConnection connection : active) connection.disconnect();
         }
 
         /** What to do with an answer. */
@@ -99,7 +101,7 @@ interface Http {
                         ? "Google asked to sign in. Check that the album is shared by link" : "Refused an address outside Google Photos");
                 }
                 HttpURLConnection connection = (HttpURLConnection) url.openConnection();
-                active = connection;
+                active.add(connection);
                 try {
                     connection.setConnectTimeout(15_000);
                     connection.setReadTimeout(30_000);
@@ -128,7 +130,7 @@ interface Http {
                     body.take(status, url.toString(), status >= 400 ? connection.getErrorStream() : connection.getInputStream());
                     return;
                 } finally {
-                    active = null;
+                    active.remove(connection);
                     connection.disconnect();
                 }
             }

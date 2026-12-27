@@ -107,6 +107,12 @@ final class Store {
 
     boolean has(String id) { return saved.containsKey(id); }
 
+    /** Whether the saved photo is at least this large. */
+    boolean has(String id, int width, int height) {
+        Saved entry = has(id) ? saved.get(id) : null;
+        return entry != null && entry.width >= width && entry.height >= height;
+    }
+
     /** The saved photo when it is at least the size asked for, or at any size when offline. Null when there is none. */
     byte[] read(String id, int width, int height, boolean anySize) {
         Saved entry = saved.get(id);

@@ -18,8 +18,10 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.TimeZone;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -52,6 +54,13 @@ public class PhotoFramePlugin implements KioskPlugin {
     static final long ASK_AGAIN_MS = 2 * 24 * 60 * MINUTE;
     /** A video shorter than this plays more than once. */
     static final long SHORTEST_MS = 8_000;
+    /** Slides chosen and saved ahead of the one on screen. */
+    static final int PLANNED = 30;
+    /** Slides kept loaded on each side for quick swiping, as far as this much memory goes. */
+    private static final int READY = 12, READY_BACK = 3;
+    private static final long READY_BYTES = 80L * 1024 * 1024;
+    /** Videos kept downloaded for the next free place in line. */
+    private static final int VIDEOS_READY = 3;
     private static final int MAX_IMAGE_BYTES = 12 * 1024 * 1024;
     private static final int MAX_SIDE = 2560;
     private static final String PROBLEM = " Problem: ";
@@ -79,6 +88,8 @@ public class PhotoFramePlugin implements KioskPlugin {
         final boolean occasions;
         final String notes;
         final boolean videos;
+        /** One slide in this many is a video. */
+        final int videoEvery;
         final long videoMs;
         final long videoStorage;
         final int volume;
@@ -107,6 +118,8 @@ public class PhotoFramePlugin implements KioskPlugin {
             occasions = !Boolean.FALSE.equals(s.get("showEvents"));
             notes = entity(s, "notesEntity");
             videos = !Boolean.FALSE.equals(s.get("playVideos"));
+            String often = text(s, "videoShare");
+            videoEvery = often.equals("1 in 20") ? 20 : often.equals("1 in 12") ? 12 : often.equals("1 in 5") ? 5 : often.equals("1 in 3") ? 3 : 8;
             videoMs = Math.round(number(s, "videoSeconds", 120, 10, 900) * 1000);
             videoStorage = storage(text(s, "videoStorage"));
             volume = (int) number(s, "videoVolume", 20, 5, 100);
@@ -157,6 +170,7 @@ public class PhotoFramePlugin implements KioskPlugin {
     private volatile Boolean landscape;
     private ScheduledExecutorService worker;
     private ExecutorService loader;
+    private ExecutorService fetchers;
     private ScheduledFuture<?> pending;
     private int generation;
     /** A finger is on the photo, so no timer may start. */
@@ -199,6 +213,15 @@ public class PhotoFramePlugin implements KioskPlugin {
     /** Partners that would not do, and the photo they were tried with. */
     private final Set<String> tried = new HashSet<>();
     private String triedFor = "";
+    /** Videos picked but not yet given a place in line, because they show only once they can play. */
+    private final List<Album.Photo> upcoming = new ArrayList<>();
+    /** Answers on their way, by address, so that a slide's photos and places load side by side. */
+    private final Map<String, Future<Http.Response>> images = new HashMap<>();
+    private final Map<String, Future<Places>> places = new HashMap<>();
+    private volatile boolean filling;
+    private boolean readyFirst = true;
+    /** How many slides to choose ahead. Tests change it. */
+    int planned = PLANNED;
     private volatile Notes notes = Notes.NONE;
     private String lastStatus;
 
@@ -210,7 +233,10 @@ public class PhotoFramePlugin implements KioskPlugin {
         this.decoder = decoder;
         this.random = random;
         this.deck = new Deck(random);
-        videos = new Videos(videoHttp, () -> !metered, stage::refresh);
+        videos = new Videos(videoHttp, () -> !metered, () -> {
+            stage.refresh();
+            onWorker(this::fill);
+        });
     }
 
     @Override
@@ -219,6 +245,7 @@ public class PhotoFramePlugin implements KioskPlugin {
         stopped = false;
         worker = Executors.newSingleThreadScheduledExecutor(task -> thread(task, "photos"));
         loader = Executors.newSingleThreadExecutor(task -> thread(task, "album"));
+        fetchers = Executors.newFixedThreadPool(4, task -> thread(task, "fetch"));
         SlideView.Touch touch = new SlideView.Touch() {
             @Override public void hold() { held = true; cancel(); }
             @Override public void release() { held = false; resume(); }
@@ -567,6 +594,7 @@ public class PhotoFramePlugin implements KioskPlugin {
         albumHttp.abort();
         videos.stop();
         if (loader != null) loader.shutdownNow();
+        if (fetchers != null) fetchers.shutdownNow();
         if (worker != null) {
             worker.shutdownNow();
             worker.awaitTermination(2, TimeUnit.SECONDS);
@@ -622,16 +650,21 @@ public class PhotoFramePlugin implements KioskPlugin {
     private void follow(Stage.Layer to) {
         Config c = config;
         if (c == null) return;
-        int turns = deck.peek(1) == to.slide ? 1 : deck.peek(-1) == to.slide ? -1 : 0;
+        // Quick swipes may be several slides ahead of what this thread has seen.
+        int turns = 0;
+        for (int i = 0; i <= READY + READY_BACK && turns == 0 && deck.peek(0) != to.slide; i++) {
+            turns = deck.peek(i) == to.slide ? i : deck.peek(-i) == to.slide ? -i : 0;
+        }
         if (turns != 0) {
             deck.move(turns);
             shown = to;
+            loaded.put(to.slide, to);
         }
-        // The timer may have turned at the same moment. Then what the worker has is right.
+        stage.followed();
+        // The view ignores this while it is further ahead, and otherwise it is what it shows already.
         if (shown != null) stage.show(Stage.Scene.slide(null, shown, 0, 0, c.focus));
         resume();
         prepare(c);
-        publishStatus();
     }
 
     /** Starts the time for the next turn, unless something else was asked for since this one began. */
@@ -704,6 +737,9 @@ public class PhotoFramePlugin implements KioskPlugin {
         broken.clear();
         shown = null;
         loaded.clear();
+        upcoming.clear();
+        images.clear();
+        places.clear();
         stage.around(Stage.Around.NONE);
     }
 
@@ -801,11 +837,13 @@ public class PhotoFramePlugin implements KioskPlugin {
         boolean back = step == Step.BACK || step == Step.TURN_BACK, fade = step == Step.NEXT || step == Step.BACK;
         Stage.Layer next = null;
         if (step == Step.VIDEO) {
-            Predicate<Album.Photo> usable = usable(c);
-            Deck.Slide video = deck.draw(now(), TimeZone.getDefault(), c.share, c.days, null, photo -> photo.video && usable.test(photo));
+            pickVideos(c);
+            Album.Photo video = readyVideo();
+            if (video == null && !upcoming.isEmpty()) video = upcoming.get(0);
             if (video == null) return;
-            next = load(video, c);
-            deck.insert(next.slide);
+            upcoming.remove(video);
+            next = load(new Deck.Slide(video, null), c);
+            deck.insert(1, next.slide);
             loaded.put(next.slide, next);
             fade = true;
         }
@@ -830,50 +868,149 @@ public class PhotoFramePlugin implements KioskPlugin {
         around();
     }
 
-    /**
-     * Loads the slides around the one on screen, nearest first, so a swipe always has a photo to bring in. Stops as soon
-     * as another swipe is waiting, since that one brings the worker back here.
-     */
+    /** Lets go of slides far from the one on screen, tells the view what is ready, and gets more ready. */
     private void prepare(Config c) {
-        wantVideos(c);
-        for (int turns : new int[] {1, -1, 2}) {
-            around();
-            if (stopped || swipes.get() > 0) break;
-            Deck.Slide slide = deck.peek(turns);
-            if (slide != null) layer(slide, c);
-            else if (turns > 0) {
-                try {
-                    fresh(c);
-                } catch (IOException later) {
-                    // The next turn tries again.
-                }
-            }
-        }
         Set<Deck.Slide> near = Collections.newSetFromMap(new IdentityHashMap<Deck.Slide, Boolean>());
-        for (int turns = -1; turns <= 2; turns++) if (deck.peek(turns) != null) near.add(deck.peek(turns));
+        for (int turns = -READY_BACK; turns <= ready(); turns++) if (deck.peek(turns) != null) near.add(deck.peek(turns));
         loaded.keySet().retainAll(near);
         around();
+        fill();
+    }
+
+    /** How many slides ahead to keep loaded on a screen of this size. */
+    private int ready() {
+        int[] box = box();
+        return Math.min(planned, (int) Math.max(3, Math.min(READY, READY_BYTES / (4L * box[0] * box[1]))));
+    }
+
+    /** Works on what is missing one slide at a time, so swipes and timed turns never wait for more than one. */
+    private void fill() {
+        if (filling) return;
+        filling = true;
+        onWorker(this::fillOne);
+    }
+
+    /** Nothing is being loaded. For tests. */
+    boolean idle() { return !filling && swipes.get() == 0; }
+
+    private void fillOne() {
+        Config c = config;
+        boolean more = false;
+        // A swipe that is waiting comes first, and starts this again when it is done.
+        if (c != null && shown != null && !deck.photos().isEmpty() && swipes.get() == 0) {
+            try {
+                more = fillNext(c);
+            } catch (IOException | RuntimeException | OutOfMemoryError later) {
+                // The next turn tries again.
+            }
+            around();
+        }
+        if (more) onWorker(this::fillOne);
+        else {
+            filling = false;
+            wantVideos(c);
+            publishStatus();
+        }
+    }
+
+    /** Gets the most urgent missing slide ready. False when there is nothing left to do. */
+    private boolean fillNext(Config c) throws IOException {
+        int ready = ready();
+        for (int i = 1; i <= ready; i++) {
+            for (int turns : new int[] {i, -i}) {
+                Deck.Slide slide = turns < -READY_BACK ? null : deck.peek(turns);
+                if (slide == null || loaded.containsKey(slide)) continue;
+                layer(slide, c);
+                return true;
+            }
+            // Something to swipe to comes before anything else.
+            if (i > deck.ahead()) break;
+        }
+        if (deck.ahead() >= 2 && placeVideo(c)) return true;
+        // Without saving, only what fits in memory is worth choosing now.
+        if (deck.ahead() >= (c.storage > 0 ? Math.max(planned, ready) : ready)) return false;
+        fresh(c);
+        if (deck.ahead() > ready) loaded.remove(deck.peek(deck.ahead()));
+        return true;
+    }
+
+    /** Gives a downloaded video the first place in line that is far enough from other videos. */
+    private boolean placeVideo(Config c) throws IOException {
+        pickVideos(c);
+        Album.Photo video = readyVideo();
+        if (video == null) return false;
+        int at = Math.min(3, deck.ahead());
+        for (int turns = at + c.videoEvery - 1; turns > at - c.videoEvery; turns--) {
+            // Start over beyond the last video in the way.
+            if (deck.peek(turns) != null && deck.peek(turns).first.video) {
+                at = turns + c.videoEvery;
+                turns = at + c.videoEvery;
+            }
+        }
+        if (at > deck.ahead() + 1) return false;
+        upcoming.remove(video);
+        Stage.Layer layer = load(new Deck.Slide(video, null), c);
+        if (looks.repeats(video, layer.first.look)) return true;
+        looks.add(video, layer.first.look);
+        deck.insert(at, layer.slide);
+        if (at <= ready()) loaded.put(layer.slide, layer);
+        return true;
+    }
+
+    /** Keeps a few videos picked. The first may be one that is here already, so that it need not be waited for. */
+    private void pickVideos(Config c) {
+        upcoming.removeIf(video -> !c.videos || videos.failed(video.id));
+        while (c.videos && upcoming.size() < VIDEOS_READY) {
+            boolean only = offline() || metered, first = upcoming.isEmpty() && readyFirst;
+            readyFirst = false;
+            Predicate<Album.Photo> usable = video -> !broken.contains(video.id) && !videos.failed(video.id) && !waiting(video.id)
+                && (!only && !first || videos.has(video.id) && (!only || store.has(video.id)));
+            Album.Photo video = deck.video(now(), TimeZone.getDefault(), c.share, c.days, usable);
+            if (video == null && first) continue;
+            if (video == null) break;
+            upcoming.add(video);
+        }
         wantVideos(c);
     }
 
-    /** Gets the videos of the slides around the one on screen, that one first. */
+    private boolean waiting(String id) {
+        for (Album.Photo video : upcoming) if (video.id.equals(id)) return true;
+        for (int turns = -1; turns <= deck.ahead(); turns++) if (deck.peek(turns) != null && deck.peek(turns).holds(id)) return true;
+        return false;
+    }
+
+    private Album.Photo readyVideo() {
+        for (Album.Photo video : upcoming) if (videos.has(video.id)) return video;
+        return null;
+    }
+
+    private void around() {
+        if (shown == null) return;
+        List<Stage.Layer> before = new ArrayList<>(), after = new ArrayList<>();
+        Stage.Layer layer;
+        for (int i = 1; (layer = loaded.get(deck.peek(i))) != null; i++) after.add(layer);
+        for (int i = 1; (layer = loaded.get(deck.peek(-i))) != null; i++) before.add(layer);
+        stage.around(new Stage.Around(shown, before, after));
+    }
+
+    /** Gets the videos of the slides in line, the soonest first, and then the ones waiting for a place. */
     private void wantVideos(Config c) {
         List<Album.Photo> near = new ArrayList<>();
-        for (int turns : new int[] {0, 1, 2, -1}) {
-            Deck.Slide slide = deck.peek(turns);
-            if (c.videos && slide != null && slide.first.video) near.add(slide.first);
+        if (c != null && c.videos) {
+            for (int turns = 0; turns <= Math.max(1, deck.ahead()); turns++) {
+                Deck.Slide slide = deck.peek(turns);
+                if (slide != null && slide.first.video) near.add(slide.first);
+            }
+            near.addAll(upcoming);
+            Deck.Slide last = deck.peek(-1);
+            if (last != null && last.first.video) near.add(last.first);
         }
         videos.want(near);
     }
 
-    /** What may be picked: without the internet only what is saved here, and videos only when they are wanted and can play. */
-    private Predicate<Album.Photo> usable(Config c) {
-        return photo -> !broken.contains(photo.id) && (!offline() || store.has(photo.id))
-            && (!photo.video || c.videos && !videos.failed(photo.id) && (!offline() && !metered || videos.has(photo.id)));
-    }
-
-    private void around() {
-        stage.around(new Stage.Around(shown, loaded.get(deck.peek(-1)), loaded.get(deck.peek(1))));
+    /** The photos that may be picked: without the internet only what is saved here. */
+    private Predicate<Album.Photo> usable() {
+        return photo -> !broken.contains(photo.id) && (!offline() || store.has(photo.id));
     }
 
     /** A slide from the line, loaded. Null when it can no longer be shown, which takes it out of the line. */
@@ -897,7 +1034,7 @@ public class PhotoFramePlugin implements KioskPlugin {
         int repeats = 0;
         for (int attempt = 0; attempt < 6; attempt++) {
             if (stopped) throw new IOException("Stopping");
-            Predicate<Album.Photo> usable = usable(c);
+            Predicate<Album.Photo> usable = usable();
             Deck.Slide slide = deck.draw(now(), TimeZone.getDefault(), c.share, c.days, c.pairs && known() ? wideScreen(c) : null, usable);
             if (slide == null) break;
             try {
@@ -952,6 +1089,12 @@ public class PhotoFramePlugin implements KioskPlugin {
     private Stage.Layer load(Deck.Slide slide, Config c) throws IOException {
         int[] box = box();
         if (slide.second != null) {
+            boolean upright = !wideScreen(c);
+            int[] half = upright ? new int[] {box[0], Math.max(1, box[1] / 2)} : new int[] {Math.max(1, box[0] / 2), box[1]};
+            fetch(slide.first, half, true, c);
+            fetch(slide.second, half, true, c);
+        } else fetch(slide.first, box, cropped(slide.first, box) <= c.cropLimit, c);
+        if (slide.second != null) {
             boolean stacked = !wideScreen(c);
             int[] half = stacked ? new int[] {box[0], Math.max(1, box[1] / 2)} : new int[] {Math.max(1, box[0] / 2), box[1]};
             Stage.Picture first = null, second = null;
@@ -981,21 +1124,55 @@ public class PhotoFramePlugin implements KioskPlugin {
         return 1 - Math.min(shape / area, area / shape);
     }
 
+    /** The size to ask for. */
+    private static int[] size(Album.Photo photo, int[] box, boolean fill) {
+        if (!fill || photo.width <= 0 || photo.height <= 0) return box;
+        // Cover the box: the short side fills it and the rest is cropped.
+        double scale = Math.min(1, Math.max((double) box[0] / photo.width, (double) box[1] / photo.height));
+        return new int[] {Math.max(1, (int) Math.ceil(photo.width * scale)), Math.max(1, (int) Math.ceil(photo.height * scale))};
+    }
+
+    /** Asks for a photo and its place now, to be picked up in a moment. */
+    private void fetch(Album.Photo photo, int[] box, boolean fill, Config c) {
+        if (offline() || stopped) return;
+        try {
+            int[] size = size(photo, box, fill);
+            String url = Album.sized(photo, size[0], size[1]);
+            if (!store.has(photo.id, size[0], size[1]) && !images.containsKey(url)) {
+                images.put(url, fetchers.submit(() -> http.request(url, null, MAX_IMAGE_BYTES)));
+            }
+            if ((c.places || c.occasions) && unknown(photo) && !places.containsKey(photo.id)) {
+                places.put(photo.id, fetchers.submit(() -> Places.ask(http, photo)));
+            }
+        } catch (RejectedExecutionException stopping) {
+            // Asked for one by one instead.
+        }
+    }
+
+    private static <T> T answer(Future<T> coming) throws IOException {
+        try {
+            return coming.get();
+        } catch (InterruptedException stopping) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Interrupted");
+        } catch (ExecutionException failed) {
+            if (failed.getCause() instanceof IOException) throw (IOException) failed.getCause();
+            throw new IOException(String.valueOf(failed.getCause()));
+        }
+    }
+
     /** One photo, from this display if it is saved here, otherwise from Google. */
     private Stage.Picture picture(Album.Photo photo, int[] box, boolean fill) throws IOException {
-        int width = box[0], height = box[1];
-        if (fill && photo.width > 0 && photo.height > 0) {
-            // Cover the box: the short side fills it and the rest is cropped.
-            double scale = Math.min(1, Math.max((double) width / photo.width, (double) height / photo.height));
-            width = Math.max(1, (int) Math.ceil(photo.width * scale));
-            height = Math.max(1, (int) Math.ceil(photo.height * scale));
-        }
+        int[] size = size(photo, box, fill);
+        int width = size[0], height = size[1];
         Stage.Picture saved = saved(photo, width, height, fill, offline());
         if (saved != null) return saved;
         if (offline()) throw new IOException("no internet");
         Http.Response response;
         try {
-            response = http.request(Album.sized(photo, width, height), null, MAX_IMAGE_BYTES);
+            String url = Album.sized(photo, width, height);
+            Future<Http.Response> coming = images.remove(url);
+            response = coming != null ? answer(coming) : http.request(url, null, MAX_IMAGE_BYTES);
         } catch (IOException unreachable) {
             if (!stopped) offlineUntil = now() + OFFLINE_MS;
             saved = saved(photo, width, height, fill, true);
@@ -1054,12 +1231,17 @@ public class PhotoFramePlugin implements KioskPlugin {
         return Overlay.lines(events, details);
     }
 
+    private boolean unknown(Album.Photo photo) {
+        return store.place(photo.id) == null || Math.abs(now() - store.asked(photo.id)) > ASK_AGAIN_MS;
+    }
+
     /** The place and description, asked for again every few days since they can be added or corrected in Google Photos. */
     private Places about(Album.Photo photo) {
         Places known = store.place(photo.id);
-        if ((known == null || Math.abs(now() - store.asked(photo.id)) > ASK_AGAIN_MS) && !offline()) {
+        Future<Places> coming = places.remove(photo.id);
+        if (coming != null || unknown(photo) && !offline()) {
             try {
-                store.place(photo.id, Places.ask(http, photo), now());
+                store.place(photo.id, coming != null ? answer(coming) : Places.ask(http, photo), now());
                 return store.place(photo.id);
             } catch (IOException | RuntimeException later) {
                 // What is known still stands.
@@ -1108,6 +1290,7 @@ public class PhotoFramePlugin implements KioskPlugin {
             if (store != null && c.storage > 0) {
                 text.append(String.format(Locale.getDefault(), " %,d saved on this display (%,d MB).", store.count(), store.bytes() / (1024 * 1024)));
             }
+            text.append(String.format(Locale.getDefault(), " %d slides ready.", Math.max(0, deck.ahead())));
             if (c.videos && videos.count() > 0) {
                 text.append(String.format(Locale.getDefault(), videos.count() == 1 ? " %,d video saved (%,d MB)." : " %,d videos saved (%,d MB).", videos.count(), videos.bytes() / (1024 * 1024)));
             }

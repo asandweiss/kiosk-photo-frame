@@ -80,6 +80,8 @@ final class SlideView extends View implements Stage.Display {
     /** A scene that arrived while a finger held the photo. */
     private Stage.Scene waiting;
     private Stage.Around around = Stage.Around.NONE;
+    /** Turns made by hand that the worker has not caught up with. Until it has, what it says is old news. */
+    private int turns;
     private VelocityTracker tracker;
     private float downX, downY, grabX;
     private long downAt;
@@ -274,10 +276,11 @@ final class SlideView extends View implements Stage.Display {
                 drag = 0;
                 if (settlingTo != 0) {
                     // Show it at once. The worker follows and brings the next neighbors.
-                    Stage.Layer from = scene.current;
                     scene = Stage.Scene.slide(null, to, 0, 0, scene.focus);
-                    around = settlingTo > 0 ? new Stage.Around(to, from, null) : new Stage.Around(to, null, from);
+                    Stage.Around next = around.from(to.slide);
+                    around = next == null ? Stage.Around.NONE : next;
                     waiting = null;
+                    turns++;
                     touch.turned(to);
                 } else {
                     if (waiting != null) scene = waiting;
@@ -299,6 +302,7 @@ final class SlideView extends View implements Stage.Display {
     public void show(Stage.Scene next) {
         post(() -> {
             failed = false;
+            if (turns > 0) return;
             if (dragging || settling != null) waiting = next;
             else scene = next;
             sync();
@@ -309,9 +313,16 @@ final class SlideView extends View implements Stage.Display {
     @Override
     public void around(Stage.Around next) {
         post(() -> {
-            around = next;
+            // The finger may be further along than the worker knows.
+            Stage.Around here = scene == null || scene.current == null ? next : next.from(scene.current.slide);
+            if (here != null) around = here;
             invalidate();
         });
+    }
+
+    @Override
+    public void followed() {
+        post(() -> turns = Math.max(0, turns - 1));
     }
 
     @Override
