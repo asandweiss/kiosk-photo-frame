@@ -220,6 +220,7 @@ public class PhotoFramePlugin implements KioskPlugin {
     private final Map<String, Future<Places>> places = new HashMap<>();
     private volatile boolean filling;
     private boolean readyFirst = true;
+    private long notedAt;
     /** How many slides to choose ahead. Tests change it. */
     int planned = PLANNED;
     private volatile Notes notes = Notes.NONE;
@@ -245,6 +246,7 @@ public class PhotoFramePlugin implements KioskPlugin {
         stopped = false;
         worker = Executors.newSingleThreadScheduledExecutor(task -> thread(task, "photos"));
         loader = Executors.newSingleThreadExecutor(task -> thread(task, "album"));
+        loader.execute(() -> Crashes.report(this::note));
         fetchers = Executors.newFixedThreadPool(4, task -> thread(task, "fetch"));
         SlideView.Touch touch = new SlideView.Touch() {
             @Override public void hold() { held = true; cancel(); }
@@ -877,6 +879,15 @@ public class PhotoFramePlugin implements KioskPlugin {
         fill();
     }
 
+    private void note(String line) {
+        PluginHost h = host;
+        try {
+            if (h != null) h.log(line);
+        } catch (RuntimeException stopping) {
+            // Only a note.
+        }
+    }
+
     /** How many slides ahead to keep loaded on a screen of this size. */
     private int ready() {
         int[] box = box();
@@ -904,6 +915,7 @@ public class PhotoFramePlugin implements KioskPlugin {
                 // The next turn tries again.
             }
             around();
+            publishStatus();
         }
         if (more) onWorker(this::fillOne);
         else {
@@ -1276,6 +1288,10 @@ public class PhotoFramePlugin implements KioskPlugin {
 
     /** The line on the plugin's settings page. */
     private void publishStatus() {
+        if (now() - notedAt > 2000) {
+            notedAt = now();
+            note("memory: " + Crashes.memory() + ", " + loaded.size() + " slides loaded");
+        }
         PluginHost h = host;
         Config c = config;
         if (h == null || c == null || stopped) return;

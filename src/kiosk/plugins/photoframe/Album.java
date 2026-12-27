@@ -181,14 +181,13 @@ final class Album {
         while (matcher.find()) {
             String id = matcher.group(1);
             if (photos.containsKey(id)) continue;
-            Matcher video = VIDEO_KEY.matcher(text);
-            video.region(matcher.start(), itemEnd(text, matcher.start()));
-            boolean moving = video.find();
+            // Android copies the whole text for every matcher, so these get only this item to look at.
+            String item = text.substring(matcher.start(), itemEnd(text, matcher.start()));
+            boolean moving = VIDEO_KEY.matcher(item).find();
             long taken = Photo.UNDATED;
             int offset = 0;
             // The array with the address can nest others to any depth, so it is skipped by matching its brackets.
-            Matcher date = TAKEN.matcher(text);
-            date.region(itemEnd(text, text.indexOf('[', matcher.start() + 1)), text.length());
+            Matcher date = TAKEN.matcher(item.substring(itemEnd(item, item.indexOf('[', 1))));
             if (date.lookingAt()) {
                 taken = Long.parseLong(date.group(1));
                 offset = date.group(2) == null ? Integer.MAX_VALUE : Integer.parseInt(date.group(2));
