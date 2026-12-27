@@ -24,6 +24,11 @@ public final class Preview {
         frame(assets, new File(out, "event-long.png"), 1280, 800, false, now, zone, badge, Arrays.asList(e + "Family Trip to the Beach", "Ann, Bob, Cat and 2 others \u00b7 Dec 23, 2026, South Queensferry"));
         frame(assets, new File(out, "event-phone.png"), 600, 1066, false, now, zone, badge, Arrays.asList(e + "Ann's College Graduation", "Ann, Bob, Cat and Dan \u00b7 May 12, 2006, Tucson"));
         for (int[] size : new int[][] {{1280, 800}, {600, 1066}}) {
+            night(assets, new File(out, "night-" + size[0] + ".png"), size, new Readings("sunny", 64, "Alarm on", Readings.GOOD), now - 21 * 60000L);
+            night(assets, new File(out, "night-warn-" + size[0] + ".png"), size, new Readings("sunny", 64, "Kitchen door unlocked", Readings.WARN), now - 21 * 60000L);
+            night(assets, new File(out, "night-alert-" + size[0] + ".png"), size, new Readings("sunny", 64, "Garage open", Readings.ALERT), now - 21 * 60000L);
+        }
+        for (int[] size : new int[][] {{1280, 800}, {600, 1066}}) {
             String shape = size[0] > size[1] ? "wide" : "tall";
             window(assets, new File(out, "lock-open-" + shape + ".png"), size, new Controls.Door("unlocked", 0, false, true), 1000);
             window(assets, new File(out, "lock-shut-" + shape + ".png"), size, new Controls.Door("locked", 0, false, true), 1000);
@@ -37,6 +42,12 @@ public final class Preview {
         AwtPen pen = new AwtPen(sheet, assets);
         for (int i = 0; i < sky.length; i++) Sky.draw(pen, sky[i], i * 80 + 12, 22, 56);
         ImageIO.write(sheet, "png", new File(out, "sky.png"));
+    }
+
+    static void night(File assets, File out, int[] size, Readings readings, long now) throws Exception {
+        BufferedImage image = new BufferedImage(size[0], size[1], BufferedImage.TYPE_INT_RGB);
+        Overlay.night(new AwtPen(image, assets), size[0], size[1], now, TimeZone.getTimeZone("America/Chicago"), 12, readings, !readings.level.equals(Readings.GOOD), 0.4f, 1);
+        ImageIO.write(image, "png", out);
     }
 
     static void window(File assets, File out, int[] size, Controls.Door door, long now) throws Exception {

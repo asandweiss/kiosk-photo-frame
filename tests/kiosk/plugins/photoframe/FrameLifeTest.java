@@ -229,6 +229,12 @@ final class FrameLifeTest {
             host.factory.touch.lockDoor();
             FrameTest.check(host.calls.size() == 2, "Only a lock");
 
+            // In the dark the view holds the photos, and they go on afterwards.
+            FrameTest.check(screen.hud.night.on && screen.hud.night.lux == 3 && Math.abs(screen.hud.night.level - 0.4f) < 0.001f, "Night settings");
+            settings.put("darkClock", false);
+            plugin.configure(settings);
+            FrameTest.await(() -> !screen.hud.night.on, "Night off");
+
             // Without videos none come up.
             settings.put("playVideos", false);
             plugin.configure(settings);
