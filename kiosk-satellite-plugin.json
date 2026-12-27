@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "kiosk-photo-frame",
   "name": "Kiosk Photo Frame",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "apiVersion": 1,
   "minAndroidSdk": 24,
   "minAppVersion": "2026.12.34",
@@ -300,7 +300,7 @@
       "title": "Only a clock in the dark",
       "default": true,
       "group": "In the dark",
-      "description": "When the light sensor finds the room dark, a dim clock on black replaces the photos. A red or amber house status still shows. Displays without a light sensor keep showing photos."
+      "description": "When the room is dark, a dim clock on black replaces the photos. A red or amber house status still shows. Displays without a light sensor keep showing photos."
     },
     {
       "key": "darkLux",
