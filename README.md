@@ -11,7 +11,7 @@ the way a smart display does.
 - Vertical photos side by side, from the same day when there are any
 - More photos from around today's date in past years
 - Videos play among the photos, silently until you tap the speaker
-- Tap the badge while the garage is open to close it without leaving the photos
+- Tap the badge while the garage is open to close it, or while a door is unlocked to lock it, without leaving the photos
 - Photos and videos saved on the display, so it keeps going when the internet does not
 - Photos follow your finger as you swipe left and right. Tap to go to the dashboard
 
@@ -36,6 +36,8 @@ can do it:
 {% else %}{% endif %}
 ```
 
+With a **Door lock** chosen, a badge with the word "unlocked" in it, such as `warn|Kitchen door unlocked`, is a button.
+
 `alert` is red, `warn` amber, `good` green and no word is gray.
 
 ## Names and events
@@ -52,10 +54,11 @@ holidays and Google Photos descriptions still show.
   Removing the plugin deletes them.
 - **What it contacts:** `photos.app.goo.gl`, `photos.google.com` and `lh3.googleusercontent.com`, and for videos Google's
   video servers under `googlevideo.com`. Every other address is refused.
-- **Home Assistant is only read,** and only the entities you choose, with one exception: closing the garage door you picked,
-  when someone taps Close. It cannot open it.
+- **Home Assistant is only read,** and only the entities you choose, with two exceptions: closing the garage door
+  and locking the lock you picked, when someone taps Close or Lock. It cannot open or unlock them.
 - **Permissions:** `screensaver` to draw, `host.read` for the screen state, the volume and those entities, `host.control`
-  to close the screensaver when you tap and to set the volume when you turn a video's sound on, and `ha` for the garage door.
+  to close the screensaver when you tap and to set the volume when you turn a video's sound on, and `ha` for the garage door
+  and the lock.
 - **It is unofficial.** Google has no public way to read a shared album, so the plugin reads the album's web page as a
   browser would. If Google changes that page, saved photos keep showing but new ones stop until the plugin is updated.
 - **Videos** play in 720p or less, are cut off after two minutes unless you change that or listen, and get the display's old
