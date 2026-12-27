@@ -2,10 +2,12 @@
 package kiosk.plugins.photoframe;
 
 import android.graphics.Bitmap;
+import java.io.File;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Function;
 
 /** What is on screen. The worker builds immutable scenes and the stage hands each to the views on display. Thread safe. */
 final class Stage {
@@ -91,15 +93,17 @@ final class Stage {
         }
     }
 
-    /** The clock and readings. */
+    /** The clock and readings, and the door the badge opens a window about. */
     static final class Hud {
-        static final Hud NONE = new Hud(0, Readings.NONE);
+        static final Hud NONE = new Hud(0, Readings.NONE, Controls.Door.NONE);
         final int clock;
         final Readings readings;
+        final Controls.Door door;
 
-        Hud(int clock, Readings readings) {
+        Hud(int clock, Readings readings, Controls.Door door) {
             this.clock = clock;
             this.readings = readings;
+            this.door = door;
         }
     }
 
@@ -115,6 +119,9 @@ final class Stage {
         void around(Around around);
 
         void hud(Hud hud);
+
+        /** A video arrived, or the sound changed. */
+        default void refresh() {}
     }
 
     private final List<Display> displays = new CopyOnWriteArrayList<>();
@@ -124,6 +131,11 @@ final class Stage {
     private volatile int width;
     private volatile int height;
     private volatile Runnable resizeListener = () -> {};
+    /** Finds a slide's video on this display, or null. */
+    private volatile Function<Album.Photo, File> videos = photo -> null;
+    /** The slide whose video may be heard, or null while all is silent, and the display's volume or -1. */
+    private volatile Deck.Slide loud;
+    private volatile int volume = -1;
 
     void onResize(Runnable listener) { resizeListener = listener; }
 
@@ -153,6 +165,28 @@ final class Stage {
         hud = next;
         for (Display display : displays) display.hud(next);
     }
+
+    void videos(Function<Album.Photo, File> finder) { videos = finder; }
+
+    /** The video to play for a slide, or null for a photo, or one that is not here yet. */
+    File video(Deck.Slide slide) { return slide.second == null && slide.first.video ? videos.apply(slide.first) : null; }
+
+    void sound(Deck.Slide slide, int level) {
+        loud = slide;
+        volume = level;
+        refresh();
+    }
+
+    boolean loud(Deck.Slide slide) { return slide != null && slide == loud; }
+
+    int volume() { return volume; }
+
+    void volume(int level) {
+        volume = level;
+        refresh();
+    }
+
+    void refresh() { for (Display display : displays) display.refresh(); }
 
     synchronized void attach(Display display) {
         displays.add(display);

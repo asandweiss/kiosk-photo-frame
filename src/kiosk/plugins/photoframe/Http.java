@@ -2,6 +2,8 @@
 package kiosk.plugins.photoframe;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -30,6 +32,9 @@ interface Http {
     /** GET, or a form POST when form is not null. Reads at most maxBytes. */
     Response request(String url, String form, int maxBytes) throws IOException;
 
+    /** Downloads a video to a file. Anything but a complete answer fails. */
+    default void save(String url, File file, long maxBytes) throws IOException { throw new IOException("No videos here"); }
+
     /** Abandon the request in progress, from any thread. Socket reads ignore interruption. */
     default void abort() {}
 
@@ -40,7 +45,13 @@ interface Http {
             && (host.equals("photos.app.goo.gl") || host.equals("photos.google.com") || host.equals("lh3.googleusercontent.com"));
     }
 
-    /** HttpURLConnection client. Runs only on the plugin's worker thread. */
+    /** Whether an address is HTTPS on Google's video servers, which only a video download may be sent on to. */
+    static boolean allowedVideo(URL url) {
+        return "https".equals(url.getProtocol()) && (url.getPort() == -1 || url.getPort() == 443) && url.getUserInfo() == null
+            && url.getHost().toLowerCase(Locale.ROOT).endsWith(".googlevideo.com");
+    }
+
+    /** HttpURLConnection client. One request at a time. */
     final class Default implements Http {
         /** Google serves the album page only to browsers. */
         private static final String USER_AGENT =
@@ -54,11 +65,36 @@ interface Http {
             if (connection != null) connection.disconnect();
         }
 
+        /** What to do with an answer. */
+        private interface Body { void take(int status, String url, InputStream in) throws IOException; }
+
         @Override
         public Response request(String address, String form, int maxBytes) throws IOException {
+            Response[] answer = new Response[1];
+            exchange(address, form, false, (status, url, in) -> answer[0] = new Response(status, url, in == null ? new byte[0] : read(in, maxBytes)));
+            return answer[0];
+        }
+
+        @Override
+        public void save(String address, File file, long maxBytes) throws IOException {
+            exchange(address, null, true, (status, url, in) -> {
+                if (status != 200 || in == null) throw new IOException("Google Photos returned HTTP " + status + " for a video");
+                try (InputStream from = in; OutputStream out = new FileOutputStream(file)) {
+                    byte[] buffer = new byte[65536];
+                    long size = 0;
+                    for (int n; (n = from.read(buffer)) > 0; ) {
+                        if (Thread.currentThread().isInterrupted()) throw new IOException("Interrupted");
+                        if ((size += n) > maxBytes) throw new IOException("Video larger than " + maxBytes + " bytes");
+                        out.write(buffer, 0, n);
+                    }
+                }
+            });
+        }
+
+        private void exchange(String address, String form, boolean video, Body body) throws IOException {
             URL url = new URL(address);
             for (int redirect = 0; ; redirect++) {
-                if (!allowed(url)) {
+                if (!allowed(url) && !(video && allowedVideo(url))) {
                     throw new IOException(url.getHost().toLowerCase(Locale.ROOT).endsWith("google.com")
                         ? "Google asked to sign in. Check that the album is shared by link" : "Refused an address outside Google Photos");
                 }
@@ -70,7 +106,8 @@ interface Http {
                     connection.setInstanceFollowRedirects(false);
                     connection.setRequestProperty("User-Agent", USER_AGENT);
                     connection.setRequestProperty("Accept-Language", "en-US,en;q=0.8");
-                    connection.setRequestProperty("Accept", form == null ? "text/html,image/webp,image/*,*/*;q=0.8" : "*/*");
+                    connection.setRequestProperty("Accept", form == null && !video ? "text/html,image/webp,image/*,*/*;q=0.8" : "*/*");
+                    if (video) connection.setRequestProperty("Referer", "https://photos.google.com/");
                     if (form != null) {
                         byte[] payload = form.getBytes(StandardCharsets.UTF_8);
                         connection.setRequestMethod("POST");
@@ -88,8 +125,8 @@ interface Http {
                         if (status != 307 && status != 308) form = null;
                         continue;
                     }
-                    InputStream stream = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
-                    return new Response(status, url.toString(), stream == null ? new byte[0] : read(stream, maxBytes));
+                    body.take(status, url.toString(), status >= 400 ? connection.getErrorStream() : connection.getInputStream());
+                    return;
                 } finally {
                     active = null;
                     connection.disconnect();

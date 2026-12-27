@@ -14,13 +14,19 @@ import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
+import android.graphics.Region;
 import android.graphics.Shader;
 import android.graphics.Typeface;
+import android.net.ConnectivityManager;
+import android.os.Build;
 import android.view.MotionEvent;
+import android.view.TextureView;
 import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.animation.DecelerateInterpolator;
+import android.widget.FrameLayout;
+import java.io.File;
 import java.util.List;
 import java.util.TimeZone;
 import me.jxl.kiosk.plugins.KsTheme;
@@ -44,6 +50,21 @@ final class SlideView extends View implements Stage.Display {
         void turn(int side);
 
         void close();
+
+        /** A video's picture started moving, or may go on for longer: it is over in this many milliseconds. */
+        void playing(Deck.Slide slide, long leftMs);
+
+        void failed(Deck.Slide slide, String why);
+
+        /** Let this video be heard, or null for silence. */
+        void sound(Deck.Slide slide);
+
+        /** One step louder or quieter. */
+        void volume(int step);
+
+        void closeDoor();
+
+        void metered(boolean now);
     }
 
     private final Paint photoPaint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
@@ -71,6 +92,16 @@ final class SlideView extends View implements Stage.Display {
     private boolean visible;
     private boolean failed;
     private final Runnable minute = this::invalidate;
+    /** Plays videos on a texture behind this view, which stays clear over it. Null in case there is none. */
+    private VideoPlayer player;
+    private final Runnable sync = this::sync;
+    private final RectF still = new RectF();
+    /** Where the house badge was drawn, or null. */
+    private float[] badge;
+    /** The garage door window is open. */
+    private boolean window;
+    private long windowUsed;
+    private final Runnable tidy = this::tidy;
 
     SlideView(Context context, Stage stage, Typeface regular, Typeface medium, Touch touch) {
         super(context);
@@ -90,6 +121,10 @@ final class SlideView extends View implements Stage.Display {
     @SuppressLint("ClickableViewAccessibility")
     @Override
     public boolean onTouchEvent(MotionEvent event) {
+        if (window) {
+            windowTouch(event);
+            return true;
+        }
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 // Catching a photo still gliding home finishes that turn, so quick swipes go on without a wait.
@@ -123,6 +158,7 @@ final class SlideView extends View implements Stage.Display {
                 }
                 float travel = event.getX() - grabX;
                 drag = Swipe.follow(travel, neighbor(Swipe.side(travel)) != null, getWidth());
+                placeVideo();
                 postInvalidateOnAnimation();
                 return true;
             case MotionEvent.ACTION_UP:
@@ -136,7 +172,7 @@ final class SlideView extends View implements Stage.Display {
                     glide(Swipe.release(event.getX() - grabX, velocity, getWidth(), flick), velocity);
                 } else if (Math.abs(event.getX() - downX) < slop && Math.abs(event.getY() - downY) < slop
                     && event.getEventTime() - downAt < 600) {
-                    touch.close();
+                    tapped(event.getX(), event.getY());
                 }
                 return true;
             case MotionEvent.ACTION_CANCEL:
@@ -145,6 +181,67 @@ final class SlideView extends View implements Stage.Display {
                 return true;
             default: return true;
         }
+    }
+
+    /** The sound button and the garage badge come first. A tap anywhere else closes the screensaver. */
+    private void tapped(float x, float y) {
+        Deck.Slide slide = playing();
+        if (slide != null) {
+            boolean loud = stage.loud(slide);
+            switch (Controls.soundAt(getWidth(), getHeight(), loud, stage.volume(), x, y)) {
+                case Controls.SPEAKER:
+                    touch.sound(loud ? null : slide);
+                    // Someone who wants to hear it gets to hear all of it.
+                    if (!loud) touch.playing(slide, player.left());
+                    return;
+                case Controls.LOUDER: touch.volume(1); return;
+                case Controls.QUIETER: touch.volume(-1); return;
+                case Controls.INSIDE_LEVEL: return;
+                default: break;
+            }
+        }
+        float room = 2.5f * Math.min(getWidth(), getHeight()) / 100f;
+        if (hud.door.open() && badge != null && x > badge[0] - room && x < badge[2] + room && y > badge[1] - room && y < badge[3] + room) {
+            window = true;
+            windowUsed = System.currentTimeMillis();
+            tidy();
+            invalidate();
+            return;
+        }
+        touch.close();
+    }
+
+    private void windowTouch(MotionEvent event) {
+        windowUsed = System.currentTimeMillis();
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            pressed = true;
+            downX = event.getX();
+            downY = event.getY();
+        }
+        if (event.getActionMasked() != MotionEvent.ACTION_UP || !pressed) return;
+        pressed = false;
+        int part = Controls.doorAt(getWidth(), getHeight(), event.getX(), event.getY());
+        // Sliding off a button takes it back.
+        if (part != Controls.doorAt(getWidth(), getHeight(), downX, downY)) return;
+        if (part == Controls.OUTSIDE || part == Controls.DISMISS) closeWindow();
+        else if (part == Controls.CLOSE && hud.door.closable(System.currentTimeMillis())) touch.closeDoor();
+    }
+
+    /** Puts the window away a moment after the door has closed, or when nobody has touched it for a while. */
+    private void tidy() {
+        removeCallbacks(tidy);
+        if (!window) return;
+        long now = System.currentTimeMillis(), quiet = now - windowUsed;
+        if (hud.door.state.isEmpty() || !hud.door.moving(now) && quiet > (hud.door.shut() ? 3_500 : 30_000)) closeWindow();
+        else postDelayed(tidy, 1000);
+        invalidate();
+    }
+
+    private void closeWindow() {
+        window = false;
+        pressed = false;
+        removeCallbacks(tidy);
+        invalidate();
     }
 
     private void letGo(float velocity) { if (dragging) glide(0, velocity); }
@@ -167,6 +264,7 @@ final class SlideView extends View implements Stage.Display {
         animator.setInterpolator(new DecelerateInterpolator(1.6f));
         animator.addUpdateListener(step -> {
             drag = (Float) step.getAnimatedValue();
+            placeVideo();
             postInvalidateOnAnimation();
         });
         animator.addListener(new AnimatorListenerAdapter() {
@@ -186,6 +284,7 @@ final class SlideView extends View implements Stage.Display {
                     waiting = null;
                     if (side == 0) touch.release();
                 }
+                sync();
                 invalidate();
             }
         });
@@ -202,6 +301,7 @@ final class SlideView extends View implements Stage.Display {
             failed = false;
             if (dragging || settling != null) waiting = next;
             else scene = next;
+            sync();
             invalidate();
         });
     }
@@ -217,21 +317,75 @@ final class SlideView extends View implements Stage.Display {
     @Override
     public void hud(Stage.Hud next) {
         post(() -> {
+            // The window stays a moment longer, so that the closed door is seen.
+            if (window && next.door.shut() && !hud.door.shut()) windowUsed = System.currentTimeMillis();
             hud = next;
+            if (window) tidy();
             invalidate();
         });
+    }
+
+    @Override
+    public void refresh() {
+        post(() -> {
+            sync();
+            invalidate();
+        });
+    }
+
+    /** The slide whose video is moving on screen, or null. */
+    private Deck.Slide playing() {
+        Stage.Scene current = scene;
+        return player != null && current != null && current.current != null && player.showing(current.current.slide) ? current.current.slide : null;
+    }
+
+    /** Starts the video of the slide on screen once it has faded in, and stops one that has faded out. */
+    private void sync() {
+        removeCallbacks(sync);
+        if (player == null || dragging || settling != null) return;
+        Stage.Scene now = scene;
+        if (now == null || now.current == null || getWindowToken() == null) {
+            player.stop();
+            return;
+        }
+        long left = now.previous == null ? 0 : now.fadeStart + now.fadeMs - System.currentTimeMillis();
+        if (left > 0) {
+            if (!player.showing(now.previous.slide)) player.stop();
+            postDelayed(sync, left + 20);
+            return;
+        }
+        File video = stage.video(now.current.slide);
+        // A saved video that makes way for others can go on playing.
+        if (video != null) player.play(now.current.slide, video);
+        else if (!player.showing(now.current.slide)) player.stop();
+        player.loud(stage.loud(now.current.slide));
+        placeVideo();
+    }
+
+    /** Keeps the moving picture exactly where the still one would be, also under a finger. */
+    private void placeVideo() {
+        Stage.Scene now = scene;
+        if (player == null || !player.busy() || now == null || now.current == null || getWidth() == 0) return;
+        Stage.Layer layer = now.previous != null && player.showing(now.previous.slide) ? now.previous : now.current;
+        if (layer.second != null) return;
+        place(layer.first.width, layer.first.height, layer.first.fill, now.focus, 0, 0, getWidth(), getHeight());
+        rect.offset(drag, 0);
+        player.place(rect);
     }
 
     @Override
     protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
         super.onSizeChanged(width, height, oldWidth, oldHeight);
         stage.resized(width, height);
+        post(this::placeVideo);
     }
 
     @Override
     protected void onWindowVisibilityChanged(int visibility) {
         super.onWindowVisibilityChanged(visibility);
         visible = visibility == VISIBLE;
+        if (player != null) player.visible(visible);
+        if (visible) post(sync);
         if (visible) invalidate();
         else removeCallbacks(minute);
     }
@@ -240,6 +394,9 @@ final class SlideView extends View implements Stage.Display {
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
         visible = false;
+        closeWindow();
+        removeCallbacks(sync);
+        if (player != null) player.stop();
         if (settling != null) settling.end();
         if (dragging) {
             dragging = false;
@@ -264,8 +421,23 @@ final class SlideView extends View implements Stage.Display {
     }
 
     private void draw(Canvas canvas, int width, int height) {
-        canvas.drawColor(Color.BLACK);
         Stage.Scene current = scene;
+        Stage.Layer moving = current == null || player == null || width == 0 || height == 0 ? null
+            : current.current != null && player.showing(current.current.slide) ? current.current
+            : current.previous != null && player.showing(current.previous.slide) && System.currentTimeMillis() - current.fadeStart < current.fadeMs ? current.previous : null;
+        if (moving == null) canvas.drawColor(Color.BLACK);
+        else {
+            // Black everywhere except over the video, which plays behind this view.
+            place(moving.first.width, moving.first.height, moving.first.fill, current.focus, 0, 0, width, height);
+            rect.offset(drag, 0);
+            still.set(rect);
+            if (still.intersect(drag, 0, drag + width, height)) {
+                canvas.save();
+                clear(canvas, still);
+                canvas.drawColor(Color.BLACK);
+                canvas.restore();
+            } else canvas.drawColor(Color.BLACK);
+        }
         if (current == null || width == 0 || height == 0) return;
         pen.canvas = canvas;
         long now = System.currentTimeMillis();
@@ -292,10 +464,23 @@ final class SlideView extends View implements Stage.Display {
             }
             Overlay.captions(pen, width, height, current.current.captions, (int) Math.round(255 * shown));
         }
-        Overlay.clock(pen, width, height, now, zone, hud.clock, hud.readings);
+        badge = Overlay.clock(pen, width, height, now, zone, hud.clock, hud.readings, hud.door.open());
+        Deck.Slide playing = playing();
+        if (playing != null && drag == 0) Controls.sound(pen, width, height, stage.loud(playing), stage.volume());
+        if (window) {
+            Controls.door(pen, width, height, hud.door, now);
+            if (visible && hud.door.moving(now)) postInvalidateOnAnimation();
+        }
         removeCallbacks(minute);
         if (visible && hud.clock != 0) postDelayed(minute, Overlay.untilNextMinute(now, zone) + 50);
         pen.canvas = null;
+    }
+
+    /** Leaves out an area from what is drawn next. */
+    @SuppressWarnings("deprecation")
+    private static void clear(Canvas canvas, RectF area) {
+        if (Build.VERSION.SDK_INT >= 26) canvas.clipOutRect(area);
+        else canvas.clipRect(area, Region.Op.DIFFERENCE);
     }
 
     private void moved(Canvas canvas, Stage.Layer layer, float by, int focus, int width, int height) {
@@ -326,7 +511,15 @@ final class SlideView extends View implements Stage.Display {
     private void layer(Canvas canvas, Stage.Layer layer, int alpha, int focus, int width, int height) {
         if (alpha <= 0) return;
         if (layer.second == null) {
+            boolean hollow = player != null && player.showing(layer.slide);
+            if (hollow) {
+                place(layer.first.width, layer.first.height, layer.first.fill, focus, 0, 0, width, height);
+                still.set(rect);
+                canvas.save();
+                clear(canvas, still);
+            }
             picture(canvas, layer.first, alpha, focus, 0, 0, width, height);
+            if (hollow) canvas.restore();
             return;
         }
         // Two photos, each filling its half, with a thin white line between them.
@@ -459,14 +652,46 @@ final class SlideView extends View implements Stage.Display {
         }
 
         @Override public View create(Context context, KsTheme theme) {
+            touch.metered(metered(context));
             SlideView view = new SlideView(context, stage, regular != null ? regular : theme.typeface(400),
                 medium != null ? medium : theme.typeface(500), touch);
+            FrameLayout frame = new FrameLayout(context);
+            TextureView texture = new TextureView(context);
+            view.player = new VideoPlayer(texture, new VideoPlayer.Listener() {
+                @Override public void playing(Deck.Slide slide, long lengthMs) {
+                    touch.playing(slide, lengthMs);
+                    view.placeVideo();
+                    view.invalidate();
+                }
+
+                @Override public void stopped(Deck.Slide slide) {
+                    if (stage.loud(slide)) touch.sound(null);
+                    view.invalidate();
+                }
+
+                @Override public void failed(Deck.Slide slide, String why) { touch.failed(slide, why); }
+            });
+            frame.addView(texture, new FrameLayout.LayoutParams(1, 1));
+            frame.addView(view, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
             stage.attach(view);
-            return view;
+            return frame;
+        }
+
+        /** Whether the connection is paid by the megabyte, as a phone's usually is away from home. */
+        private static boolean metered(Context context) {
+            try {
+                ConnectivityManager network = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+                return network != null && network.isActiveNetworkMetered();
+            } catch (RuntimeException unknown) {
+                return false;
+            }
         }
 
         @Override public void onDestroy(View view) {
-            if (view instanceof SlideView) stage.detach((SlideView) view);
+            View slides = view instanceof FrameLayout ? ((FrameLayout) view).getChildAt(1) : null;
+            if (!(slides instanceof SlideView)) return;
+            stage.detach((SlideView) slides);
+            ((SlideView) slides).player.stop();
         }
     }
 }

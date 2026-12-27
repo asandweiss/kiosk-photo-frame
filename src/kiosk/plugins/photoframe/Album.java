@@ -19,7 +19,7 @@ import java.util.regex.Pattern;
  * public web page and the paging call that page makes. Either can change without notice.
  */
 final class Album {
-    /** One photo. Width and height are the original's, or 0 when unknown. */
+    /** One photo or video. Width and height are the original's, or 0 when unknown. */
     static final class Photo {
         /** The date taken when Google gives none. Photos from before 1970 have negative times. */
         static final long UNDATED = Long.MIN_VALUE;
@@ -35,8 +35,14 @@ final class Album {
         final int offset;
         /** The album's share key, which looking up the photo's location needs. */
         final String key;
+        /** A video, whose address gives a still picture of it. */
+        final boolean video;
 
         Photo(String id, String url, int width, int height, long taken, int offset, String key) {
+            this(id, url, width, height, taken, offset, key, false);
+        }
+
+        Photo(String id, String url, int width, int height, long taken, int offset, String key, boolean video) {
             this.id = id;
             this.url = url;
             this.width = width;
@@ -44,6 +50,7 @@ final class Album {
             this.taken = taken;
             this.offset = offset;
             this.key = key;
+            this.video = video;
         }
 
         boolean dated() { return taken != UNDATED; }
@@ -51,10 +58,10 @@ final class Album {
         /** The local calendar day it was taken, counted from 1970. */
         long day() { return Math.floorDiv(taken + offset, 86_400_000L); }
 
-        /** Clearly taller than wide. Near-square photos and unknown sizes are neither tall nor wide. */
-        boolean tall() { return width > 0 && height > width * 1.05; }
+        /** Clearly taller than wide. Near-square photos, unknown sizes and videos, which show alone, are neither tall nor wide. */
+        boolean tall() { return !video && width > 0 && height > width * 1.05; }
 
-        boolean wide() { return height > 0 && width > height * 1.05; }
+        boolean wide() { return !video && height > 0 && width > height * 1.05; }
     }
 
     static final int MAX_PAGES = 100;
@@ -106,7 +113,7 @@ final class Album {
         }
     }
 
-    /** Every photo in the album, in album order. Videos are left out. */
+    /** Every photo and video in the album, in album order. */
     List<Photo> load(String link) throws IOException {
         validate(link);
         Http.Response page = http.request(link, null, MAX_PAGE_BYTES);
@@ -167,7 +174,7 @@ final class Album {
         throw new IOException("Google Photos gave no answer for the album");
     }
 
-    /** Adds the photos found in text. Returns how many were new. */
+    /** Adds the photos and videos found in text. Returns how many were new. */
     static int collect(String text, String key, Map<String, Photo> photos) {
         int added = 0;
         Matcher matcher = ITEM.matcher(text);
@@ -176,7 +183,7 @@ final class Album {
             if (photos.containsKey(id)) continue;
             Matcher video = VIDEO_KEY.matcher(text);
             video.region(matcher.start(), itemEnd(text, matcher.start()));
-            if (video.find()) continue;
+            boolean moving = video.find();
             long taken = Photo.UNDATED;
             int offset = 0;
             // The array with the address can nest others to any depth, so it is skipped by matching its brackets.
@@ -187,7 +194,7 @@ final class Album {
                 offset = date.group(2) == null ? Integer.MAX_VALUE : Integer.parseInt(date.group(2));
                 if (Math.abs((long) offset) > MAX_OFFSET) offset = TimeZone.getDefault().getOffset(taken);
             }
-            photos.put(id, new Photo(id, matcher.group(2), size(matcher.group(3)), size(matcher.group(4)), taken, offset, key));
+            photos.put(id, new Photo(id, matcher.group(2), size(matcher.group(3)), size(matcher.group(4)), taken, offset, key, moving));
             added++;
         }
         return added;
@@ -215,7 +222,9 @@ final class Album {
 
     /** The image address with Google's sizing options: within width x height, WebP when the server allows it. */
     static String sized(Photo photo, int width, int height) {
-        return photo.url + "=w" + Math.max(1, width) + "-h" + Math.max(1, height) + "-rw";
+        return photo.url + "=w" + Math.max(1, width) + "-h" + Math.max(1, height) + "-rw"
+            // Without this a video's picture has a play button on it.
+            + (photo.video ? "-no" : "");
     }
 
     private static int size(String digits) {

@@ -53,7 +53,7 @@ final class Looks {
     }
 
     static boolean copy(Album.Photo a, byte[] lookA, Album.Photo b, byte[] lookB) {
-        if (lookA == null || lookB == null || a.tall() != b.tall()) return false;
+        if (lookA == null || lookB == null || a.tall() != b.tall() || a.video != b.video) return false;
         return gap(a, b) <= MOMENT_MS ? alike(lookA, lookB, 2) >= MOMENT : alike(lookA, lookB, 0) >= COPY;
     }
 

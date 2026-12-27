@@ -194,7 +194,8 @@ final class Store {
         StringBuilder text = new StringBuilder(fingerprint(links)).append('\n');
         for (Album.Photo p : album) {
             text.append(p.id).append('\t').append(p.url).append('\t').append(p.width).append('\t').append(p.height).append('\t')
-                .append(p.taken).append('\t').append(p.offset).append('\t').append(p.key).append('\n');
+                .append(p.taken).append('\t').append(p.offset).append('\t').append(p.key)
+                .append(p.video ? "\tvideo" : "").append('\n');
         }
         replace(new File(folder, "album.txt"), text.toString().getBytes(StandardCharsets.UTF_8));
     }
@@ -206,10 +207,10 @@ final class Store {
         if (lines.isEmpty() || !lines.get(0).equals(fingerprint(links))) return album;
         for (String line : lines.subList(1, lines.size())) {
             String[] part = line.split("\t", -1);
-            if (part.length != 7 || !Album.ID.matcher(part[0]).matches() || !Album.URL.matcher(part[1]).matches()) continue;
+            if (part.length < 7 || !Album.ID.matcher(part[0]).matches() || !Album.URL.matcher(part[1]).matches()) continue;
             try {
                 album.add(new Album.Photo(part[0], part[1], Integer.parseInt(part[2]), Integer.parseInt(part[3]),
-                    Long.parseLong(part[4]), Integer.parseInt(part[5]), part[6]));
+                    Long.parseLong(part[4]), Integer.parseInt(part[5]), part[6], part.length > 7 && part[7].equals("video")));
             } catch (NumberFormatException damaged) {
                 // The rest of the list still counts.
             }

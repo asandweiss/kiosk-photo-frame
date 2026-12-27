@@ -8,6 +8,7 @@ import java.text.DateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -24,6 +25,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import me.jxl.kiosk.plugins.KioskPlugin;
@@ -48,12 +50,14 @@ public class PhotoFramePlugin implements KioskPlugin {
     static final long OFFLINE_MS = 2 * MINUTE;
     /** Places and descriptions are asked for again after this long. */
     static final long ASK_AGAIN_MS = 2 * 24 * 60 * MINUTE;
+    /** A video shorter than this plays more than once. */
+    static final long SHORTEST_MS = 8_000;
     private static final int MAX_IMAGE_BYTES = 12 * 1024 * 1024;
     private static final int MAX_SIDE = 2560;
     private static final String PROBLEM = " Problem: ";
 
     /** What a turn does. The timed ones fade. After a swipe the photo simply appears, since the finger already moved it. */
-    private enum Step { NEXT, BACK, TURN, TURN_BACK, REDRAW }
+    private enum Step { NEXT, BACK, TURN, TURN_BACK, REDRAW, VIDEO }
 
     /** The settings, checked. */
     static final class Config {
@@ -74,6 +78,11 @@ public class PhotoFramePlugin implements KioskPlugin {
         final boolean places;
         final boolean occasions;
         final String notes;
+        final boolean videos;
+        final long videoMs;
+        final long videoStorage;
+        final int volume;
+        final String door;
 
         Config(Map<String, Object> s) {
             StringBuilder joined = new StringBuilder();
@@ -97,6 +106,12 @@ public class PhotoFramePlugin implements KioskPlugin {
             places = !Boolean.FALSE.equals(s.get("showPlace"));
             occasions = !Boolean.FALSE.equals(s.get("showEvents"));
             notes = entity(s, "notesEntity");
+            videos = !Boolean.FALSE.equals(s.get("playVideos"));
+            videoMs = Math.round(number(s, "videoSeconds", 120, 10, 900) * 1000);
+            videoStorage = storage(text(s, "videoStorage"));
+            volume = (int) number(s, "videoVolume", 20, 5, 100);
+            String garage = entity(s, "doorEntity");
+            door = garage.startsWith("cover.") ? garage : "";
         }
 
         private static long storage(String choice) {
@@ -150,6 +165,20 @@ public class PhotoFramePlugin implements KioskPlugin {
     /** The newest snapshot of each Home Assistant entity being followed, null until one arrives. */
     private final Map<String, Map<String, Object>> followed = new LinkedHashMap<>();
 
+    private final Videos videos;
+    private volatile boolean metered;
+    /** The slide whose video is moving, and when its time is up. */
+    private volatile Deck.Slide playing;
+    private volatile long playingUntil;
+    /** When the garage door was asked to close, or 0, and whether that was refused. */
+    private volatile long doorAsked;
+    private volatile boolean doorRefused;
+    private final Object soundLock = new Object();
+    /** Counts requests for sound or silence, so a late answer to an old one is ignored. */
+    private int soundTurn;
+    /** The volume before a video was turned up, or -1 when it was left alone. */
+    private double volumeBefore = -1;
+
     // Worker thread only.
     private final Deck deck;
     private Store store;
@@ -173,14 +202,15 @@ public class PhotoFramePlugin implements KioskPlugin {
     private volatile Notes notes = Notes.NONE;
     private String lastStatus;
 
-    public PhotoFramePlugin() { this(new Http.Default(), new Http.Default(), new PhotoDecoder(), new Random()); }
+    public PhotoFramePlugin() { this(new Http.Default(), new Http.Default(), new Http.Default(), new PhotoDecoder(), new Random()); }
 
-    PhotoFramePlugin(Http http, Http albumHttp, Stage.Decoder decoder, Random random) {
+    PhotoFramePlugin(Http http, Http albumHttp, Http videoHttp, Stage.Decoder decoder, Random random) {
         this.http = http;
         this.albumHttp = albumHttp;
         this.decoder = decoder;
         this.random = random;
         this.deck = new Deck(random);
+        videos = new Videos(videoHttp, () -> !metered, stage::refresh);
     }
 
     @Override
@@ -195,6 +225,16 @@ public class PhotoFramePlugin implements KioskPlugin {
             @Override public void turned(Stage.Layer to) { held = false; swiped(() -> follow(to)); }
             @Override public void turn(int side) { held = false; swiped(() -> run(side > 0 ? Step.TURN : Step.TURN_BACK, currentGeneration())); }
             @Override public void close() { closeScreensaver(); }
+            @Override public void playing(Deck.Slide slide, long leftMs) { videoPlaying(slide, leftMs); }
+            @Override public void failed(Deck.Slide slide, String why) {
+                PluginHost h = PhotoFramePlugin.this.host;
+                if (h != null) h.log("A video did not play: " + why);
+                videos.unplayable(slide.first.id);
+            }
+            @Override public void sound(Deck.Slide slide) { if (slide != null) unmute(slide); else mute(); }
+            @Override public void volume(int step) { changeVolume(step); }
+            @Override public void closeDoor() { PhotoFramePlugin.this.closeDoor(); }
+            @Override public void metered(boolean now) { metered = now; }
         };
         host.publishScreensaverView(KEY, TITLE, new SlideView.Factory(stage, face(host, "regular.ttf"), face(host, "medium.ttf"), touch),
             true, false, true);
@@ -243,6 +283,123 @@ public class PhotoFramePlugin implements KioskPlugin {
         }
     }
 
+    /** Asks Kiosk Satellite for something. The callback always hears back, with null when it failed. */
+    private void ask(String command, Map<String, Object> arguments, Consumer<Object> then) {
+        PluginHost h = host;
+        try {
+            if (h == null) then.accept(null);
+            else h.executeCommand(command, arguments, (ok, data, error) -> then.accept(ok ? data == null ? Boolean.TRUE : data : null));
+        } catch (RuntimeException unavailable) {
+            then.accept(null);
+        }
+    }
+
+    private static Map<String, Object> none() { return Collections.emptyMap(); }
+
+    private boolean current(int turn) { synchronized (soundLock) { return turn == soundTurn; } }
+
+    /**
+     * Lets a video be heard. The display is set to a low volume first, unless music is already playing on it, and gets
+     * its old volume back afterwards.
+     */
+    private void unmute(Deck.Slide slide) {
+        Config c = config;
+        int turn;
+        synchronized (soundLock) { turn = ++soundTurn; }
+        ask("getNowPlaying", none(), music -> ask("getVolume", none(), before -> {
+            if (!current(turn)) return;
+            boolean busy = music instanceof Map && Boolean.TRUE.equals(((Map<?, ?>) music).get("playing"));
+            if (busy || !(before instanceof Number)) {
+                stage.sound(slide, level(before));
+                return;
+            }
+            synchronized (soundLock) { if (volumeBefore < 0) volumeBefore = ((Number) before).doubleValue(); }
+            ask("setVolume", Collections.<String, Object>singletonMap("percent", Integer.toString(c.volume)), done ->
+                ask("getVolume", none(), after -> { if (current(turn)) stage.sound(slide, level(after)); }));
+        }));
+    }
+
+    private static int level(Object volume) { return volume instanceof Number ? (int) Math.round(((Number) volume).doubleValue()) : -1; }
+
+    private void mute() {
+        double before;
+        synchronized (soundLock) {
+            soundTurn++;
+            before = volumeBefore;
+            volumeBefore = -1;
+        }
+        stage.sound(null, -1);
+        if (before < 0) return;
+        // Music that started meanwhile keeps the volume it has now.
+        ask("getNowPlaying", none(), music -> {
+            if (music instanceof Map && Boolean.TRUE.equals(((Map<?, ?>) music).get("playing"))) return;
+            ask("setVolume", Collections.<String, Object>singletonMap("percent", Long.toString(Math.round(before))), done -> { });
+        });
+    }
+
+    /** Displays often have 15 steps, so 7 percent is about one. */
+    private void changeVolume(int step) {
+        int turn;
+        synchronized (soundLock) { turn = soundTurn; }
+        ask("getVolume", none(), now -> {
+            if (!(now instanceof Number)) return;
+            long next = Math.max(0, Math.min(100, Math.round(((Number) now).doubleValue() + 7 * step)));
+            ask("setVolume", Collections.<String, Object>singletonMap("percent", Long.toString(next)), done ->
+                ask("getVolume", none(), after -> { if (current(turn)) stage.volume(level(after)); }));
+        });
+    }
+
+    /** The only thing this plugin ever changes in Home Assistant: closing the one door chosen in its settings. */
+    private void closeDoor() {
+        PluginHost h = host;
+        Config c = config;
+        if (h == null || c == null || c.door.isEmpty()) return;
+        long asked = System.currentTimeMillis();
+        doorAsked = asked;
+        doorRefused = false;
+        showHud();
+        Map<String, Object> message = new HashMap<>();
+        message.put("type", "call_service");
+        message.put("domain", "cover");
+        message.put("service", "close_cover");
+        message.put("target", Collections.singletonMap("entity_id", c.door));
+        try {
+            h.haCall(message, (ok, data, error) -> {
+                if (ok || doorAsked != asked) return;
+                h.log("The garage door could not be closed: " + error);
+                doorRefused = true;
+                showHud();
+            });
+        } catch (RuntimeException | LinkageError unavailable) {
+            doorRefused = true;
+            showHud();
+        }
+    }
+
+    private void showHud() { synchronized (readingsLock) { publishHud(); } }
+
+    /** A video gets as long as it lasts, up to the limit, and a very short one plays more than once. */
+    private void videoPlaying(Deck.Slide slide, long leftMs) {
+        Config c = config;
+        if (c == null || leftMs <= 0) return;
+        long time = leftMs;
+        if (playing != slide) {
+            while (time < SHORTEST_MS) time += leftMs;
+            time = Math.min(time, c.videoMs);
+        }
+        // The next slide fades in over its last moment.
+        time = Math.max(1000, time - (time > 4 * c.fadeMs ? c.fadeMs : 0) - 100);
+        playing = slide;
+        playingUntil = System.currentTimeMillis() + time;
+        if (active && screenOn && !held) schedule(time, Step.NEXT);
+    }
+
+    /** How long the slide on screen still has: the rest of its video, or the usual time. */
+    private long time(Config c) {
+        Stage.Layer now = stage.scene().current;
+        return now != null && now.slide == playing ? Math.max(500, playingUntil - System.currentTimeMillis()) : c.intervalMs;
+    }
+
     /** The screen size Kiosk Satellite reports, used until the view has been laid out. */
     private void readScreen() {
         PluginHost h = host;
@@ -269,6 +426,7 @@ public class PhotoFramePlugin implements KioskPlugin {
         switch (command) {
             case "next": schedule(0, Step.NEXT); break;
             case "previous": schedule(0, Step.BACK); break;
+            case "video": schedule(0, Step.VIDEO); break;
             case "reload":
                 onWorker(() -> {
                     albumAt = 0;
@@ -308,7 +466,7 @@ public class PhotoFramePlugin implements KioskPlugin {
         }
     }
 
-    /** Listens to the two chosen Home Assistant entities, read only. */
+    /** Listens to the chosen Home Assistant entities. */
     private void follow() {
         Config c = config;
         PluginHost h = host;
@@ -316,6 +474,7 @@ public class PhotoFramePlugin implements KioskPlugin {
             Set<String> wanted = new HashSet<>();
             if (!c.weather.isEmpty()) wanted.add(c.weather);
             if (!c.house.isEmpty()) wanted.add(c.house);
+            if (!c.door.isEmpty()) wanted.add(c.door);
             if (!c.notes.isEmpty()) {
                 wanted.add(c.notes);
                 for (int i = 1; i <= noteParts(followed.get(c.notes)); i++) wanted.add(c.notes + "_" + i);
@@ -375,7 +534,14 @@ public class PhotoFramePlugin implements KioskPlugin {
     /** Caller holds readingsLock. */
     private void publishHud() {
         Config c = config;
-        stage.hud(new Stage.Hud(c.clock, Readings.from(followed.get(c.weather), followed.get(c.house))));
+        Map<String, Object> garage = c.door.isEmpty() ? null : followed.get(c.door);
+        String state = Readings.usable(garage) ? (String) garage.get("state") : "";
+        // Shut, or opened again since: the last request is over.
+        if (state.equals("closed") || state.equals("opening")) {
+            doorAsked = 0;
+            doorRefused = false;
+        }
+        stage.hud(new Stage.Hud(c.clock, Readings.from(followed.get(c.weather), followed.get(c.house)), new Controls.Door(state, doorAsked, doorRefused)));
     }
 
     /** Photos change only while they are on screen, not while another screensaver runs. */
@@ -386,7 +552,7 @@ public class PhotoFramePlugin implements KioskPlugin {
         active = now;
         Config c = config;
         // The photo prepared last time is one nobody has seen, so it gets its full time.
-        if (now) schedule(c == null || stage.scene().current == null ? 0 : c.intervalMs, Step.NEXT);
+        if (now) schedule(c == null || stage.scene().current == null ? 0 : time(c), Step.NEXT);
         // Get a fresh one ready for next time while nobody is looking.
         else schedule(0, Step.NEXT);
     }
@@ -399,6 +565,7 @@ public class PhotoFramePlugin implements KioskPlugin {
         cancel();
         http.abort();
         albumHttp.abort();
+        videos.stop();
         if (loader != null) loader.shutdownNow();
         if (worker != null) {
             worker.shutdownNow();
@@ -440,7 +607,7 @@ public class PhotoFramePlugin implements KioskPlugin {
     /** Starts the time per photo over. */
     private void resume() {
         Config c = config;
-        if (c != null && active && screenOn && !held) schedule(c.intervalMs, Step.NEXT);
+        if (c != null && active && screenOn && !held) schedule(time(c), Step.NEXT);
     }
 
     private void swiped(Runnable work) {
@@ -495,6 +662,7 @@ public class PhotoFramePlugin implements KioskPlugin {
             if (!deck.photos().isEmpty()) {
                 show(step, c);
                 if (albumError.startsWith(PROBLEM)) albumError = "";
+                again = time(c);
             }
             failures = 0;
         } catch (IOException | RuntimeException | OutOfMemoryError | StackOverflowError problem) {
@@ -521,8 +689,11 @@ public class PhotoFramePlugin implements KioskPlugin {
                 // The slideshow works without saving.
             }
             store = new Store(folder);
+            videos.open(folder);
         }
         store.limit(c.storage);
+        videos.limit(c.videoStorage);
+        stage.videos(c.videos ? photo -> videos.file(photo.id) : photo -> null);
     }
 
     private void forget() {
@@ -593,6 +764,7 @@ public class PhotoFramePlugin implements KioskPlugin {
             Set<String> ids = new HashSet<>();
             for (Album.Photo photo : found) ids.add(photo.id);
             store.keepOnly(ids);
+            videos.keepOnly(ids);
             for (int turns = 1; deck.peek(turns) != null; ) {
                 if (gone(deck.peek(turns), ids)) deck.drop(deck.peek(turns)); else turns++;
             }
@@ -628,6 +800,15 @@ public class PhotoFramePlugin implements KioskPlugin {
         }
         boolean back = step == Step.BACK || step == Step.TURN_BACK, fade = step == Step.NEXT || step == Step.BACK;
         Stage.Layer next = null;
+        if (step == Step.VIDEO) {
+            Predicate<Album.Photo> usable = usable(c);
+            Deck.Slide video = deck.draw(now(), TimeZone.getDefault(), c.share, c.days, null, photo -> photo.video && usable.test(photo));
+            if (video == null) return;
+            next = load(video, c);
+            deck.insert(next.slide);
+            loaded.put(next.slide, next);
+            fade = true;
+        }
         while (next == null) {
             Deck.Slide slide = deck.peek(back ? -1 : 1);
             // Nothing earlier to go back to.
@@ -654,6 +835,7 @@ public class PhotoFramePlugin implements KioskPlugin {
      * as another swipe is waiting, since that one brings the worker back here.
      */
     private void prepare(Config c) {
+        wantVideos(c);
         for (int turns : new int[] {1, -1, 2}) {
             around();
             if (stopped || swipes.get() > 0) break;
@@ -671,6 +853,23 @@ public class PhotoFramePlugin implements KioskPlugin {
         for (int turns = -1; turns <= 2; turns++) if (deck.peek(turns) != null) near.add(deck.peek(turns));
         loaded.keySet().retainAll(near);
         around();
+        wantVideos(c);
+    }
+
+    /** Gets the videos of the slides around the one on screen, that one first. */
+    private void wantVideos(Config c) {
+        List<Album.Photo> near = new ArrayList<>();
+        for (int turns : new int[] {0, 1, 2, -1}) {
+            Deck.Slide slide = deck.peek(turns);
+            if (c.videos && slide != null && slide.first.video) near.add(slide.first);
+        }
+        videos.want(near);
+    }
+
+    /** What may be picked: without the internet only what is saved here, and videos only when they are wanted and can play. */
+    private Predicate<Album.Photo> usable(Config c) {
+        return photo -> !broken.contains(photo.id) && (!offline() || store.has(photo.id))
+            && (!photo.video || c.videos && !videos.failed(photo.id) && (!offline() && !metered || videos.has(photo.id)));
     }
 
     private void around() {
@@ -698,7 +897,7 @@ public class PhotoFramePlugin implements KioskPlugin {
         int repeats = 0;
         for (int attempt = 0; attempt < 6; attempt++) {
             if (stopped) throw new IOException("Stopping");
-            Predicate<Album.Photo> usable = photo -> !broken.contains(photo.id) && (!offline() || store.has(photo.id));
+            Predicate<Album.Photo> usable = usable(c);
             Deck.Slide slide = deck.draw(now(), TimeZone.getDefault(), c.share, c.days, c.pairs && known() ? wideScreen(c) : null, usable);
             if (slide == null) break;
             try {
@@ -902,10 +1101,15 @@ public class PhotoFramePlugin implements KioskPlugin {
         if (c.links.isEmpty()) text.append("Paste your album link to start.");
         else if (deck.photos().isEmpty()) text.append(loading ? "Reading the album." : "No photos yet.");
         else {
-            text.append(String.format(Locale.getDefault(), "%,d photos.", deck.photos().size()));
+            int moving = 0;
+            for (Album.Photo photo : deck.photos()) if (photo.video) moving++;
+            text.append(String.format(Locale.getDefault(), moving > 0 ? "%,d photos and %,d videos." : "%,d photos.", deck.photos().size() - moving, moving));
             if (c.share > 0) text.append(String.format(Locale.getDefault(), " %,d from around today.", deck.around(now(), TimeZone.getDefault(), c.days)));
             if (store != null && c.storage > 0) {
                 text.append(String.format(Locale.getDefault(), " %,d saved on this display (%,d MB).", store.count(), store.bytes() / (1024 * 1024)));
+            }
+            if (c.videos && videos.count() > 0) {
+                text.append(String.format(Locale.getDefault(), " %,d videos saved (%,d MB).", videos.count(), videos.bytes() / (1024 * 1024)));
             }
             if (!c.notes.isEmpty() && notes.size() > 0) text.append(String.format(Locale.getDefault(), " Names and events for %,d.", notes.size()));
             if (albumAt > 0 && albumError.isEmpty()) {
@@ -916,6 +1120,7 @@ public class PhotoFramePlugin implements KioskPlugin {
         text.append(albumError);
         synchronized (readingsLock) {
             text.append(Readings.problem("Weather", c.weather, followed.get(c.weather)));
+            text.append(Readings.problem("Garage door", c.door, followed.get(c.door)));
             text.append(Readings.problem("Names and events", c.notes, followed.get(c.notes)));
             // An empty status is the usual, quiet state, so only a missing sensor is worth a word.
             Map<String, Object> house = followed.get(c.house);

@@ -69,7 +69,8 @@ final class Overlay {
         pen.shade(width, height - 45 * Math.min(width, height) / 100f, height, 0x78000000);
     }
 
-    static void clock(Pen pen, int width, int height, long now, TimeZone zone, int clock, Readings readings) {
+    /** Returns where the house badge is, as left, top, right and bottom, or null without one. arrow marks it as a button. */
+    static float[] clock(Pen pen, int width, int height, long now, TimeZone zone, int clock, Readings readings, boolean arrow) {
         float unit = Math.min(width, height) / 100f, shadow = 0.9f * unit;
         float left = EDGE * unit, base = height - EDGE * unit;
         if (clock != 0) {
@@ -87,12 +88,19 @@ final class Overlay {
             if (Sky.draw(pen, readings.condition, x, line - 4.6f * unit, 5.8f * unit)) x += 6.7f * unit;
             if (readings.temperature != null) pen.text(readings.temperature + "\u00b0", x, line, 5 * unit, false, WHITE, shadow);
         }
-        if (!badge) return;
-        float size = 3.1f * unit, wide = pen.measure(readings.status, size, true) + 3.6f * unit;
+        if (!badge) return null;
+        float size = 3.1f * unit, wide = pen.measure(readings.status, size, true) + (arrow ? 5.6f : 3.6f) * unit;
         if (above) left = EDGE * unit;
         float bottom = above ? base - (clock != 0 ? 19.5f : weather ? 9 : 0) * unit : base + (weather ? 0.7f : -2) * unit;
         pen.pill(left, bottom - 4.9f * unit, left + wide, bottom, 1.1f * unit, badgeColor(readings.level));
-        pen.text(readings.status, left + 1.8f * unit, bottom - 1.4f * unit, size, true, readings.level.equals(Readings.WARN) ? 0xFF202124 : WHITE, 0);
+        int ink = readings.level.equals(Readings.WARN) ? 0xFF202124 : WHITE;
+        pen.text(readings.status, left + 1.8f * unit, bottom - 1.4f * unit, size, true, ink, 0);
+        if (arrow) {
+            float x = left + wide - 1.7f * unit, y = bottom - 2.45f * unit, arm = 0.85f * unit;
+            pen.line(x - arm, y - arm, x, y, 0.4f * unit, ink);
+            pen.line(x - arm, y + arm, x, y, 0.4f * unit, ink);
+        }
+        return new float[] {left, bottom - 4.9f * unit, left + wide, bottom};
     }
 
     /** The photos' own lines at the lower right, the left photo's on top. alpha fades them with the photos. */

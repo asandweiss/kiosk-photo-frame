@@ -37,6 +37,8 @@ final class Deck {
     static final int TRAIL = 50;
     /** New photos come up within this many turns of being found, so the household sees them soon. */
     private static final int NEW_WITHIN = 60;
+    /** More than this many at once are not news but a change to the album, and are spread out. */
+    private static final int NEWS = 40;
     /** How far from the next in line a photo put back may go. */
     private static final int BACK_WITHIN = 400;
     /** Photos of one moment, seconds apart, make a dull pair. */
@@ -80,7 +82,10 @@ final class Deck {
             round.addAll(added);
             Collections.shuffle(round, random);
         } else {
-            for (Album.Photo photo : added) round.add(round.size() - random.nextInt(Math.min(NEW_WITHIN, round.size()) + 1), photo);
+            for (Album.Photo photo : added) {
+                int within = added.size() > NEWS ? round.size() : Math.min(NEW_WITHIN, round.size());
+                round.add(round.size() - random.nextInt(within + 1), photo);
+            }
         }
         nearFor = "";
     }
@@ -213,6 +218,9 @@ final class Deck {
         int index = at + turns;
         return index >= 0 && index < trail.size() ? trail.get(index) : null;
     }
+
+    /** Puts a new slide right after the one on screen. */
+    void insert(Slide slide) { trail.add(at + 1, slide); }
 
     /** Puts a new slide in line after the ones already waiting. */
     void add(Slide slide) { trail.add(slide); }
