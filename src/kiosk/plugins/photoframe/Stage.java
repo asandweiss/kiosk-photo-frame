@@ -120,17 +120,34 @@ final class Stage {
         }
     }
 
-    /** The clock and readings, and the door the badge opens a window about. */
+    /** The clock and readings, and the doors the badge can open a window about. */
     static final class Hud {
-        static final Hud NONE = new Hud(0, Readings.NONE, Controls.Door.NONE);
+        static final Hud NONE = new Hud(0, Readings.NONE, Controls.Door.NONE, Controls.Door.NO_LOCK);
         final int clock;
         final Readings readings;
         final Controls.Door door;
+        final Controls.Door lock;
 
-        Hud(int clock, Readings readings, Controls.Door door) {
+        Hud(int clock, Readings readings, Controls.Door door, Controls.Door lock) {
             this.clock = clock;
             this.readings = readings;
             this.door = door;
+            this.lock = lock;
+        }
+
+        /** What a tap on the badge is about: the open garage, the lock when the badge says something is unlocked, or null. */
+        Controls.Door action() {
+            if (door.open()) return door;
+            return lock.open() && unlocked() >= 0 ? lock : null;
+        }
+
+        private int unlocked() { return readings.status.toLowerCase(java.util.Locale.ROOT).indexOf("unlocked"); }
+
+        /** The window's heading. "Kitchen door unlocked" is about the kitchen door. */
+        String heading() {
+            if (action() != lock) return "Garage door";
+            String name = readings.status.substring(0, unlocked()).trim();
+            return name.isEmpty() ? "Door lock" : name;
         }
     }
 

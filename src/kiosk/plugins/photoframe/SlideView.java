@@ -64,6 +64,8 @@ final class SlideView extends View implements Stage.Display {
 
         void closeDoor();
 
+        void lockDoor();
+
         void metered(boolean now);
     }
 
@@ -100,8 +102,10 @@ final class SlideView extends View implements Stage.Display {
     private final RectF still = new RectF();
     /** Where the house badge was drawn, or null. */
     private float[] badge;
-    /** The garage door window is open. */
+    /** The window about the garage door or the lock is open, which of the two, and its heading. */
     private boolean window;
+    private boolean aboutLock;
+    private String heading = "";
     private long windowUsed;
     private final Runnable tidy = this::tidy;
 
@@ -185,7 +189,7 @@ final class SlideView extends View implements Stage.Display {
         }
     }
 
-    /** The sound button and the garage badge come first. A tap anywhere else closes the screensaver. */
+    /** The sound button and the house badge come first. A tap anywhere else closes the screensaver. */
     private void tapped(float x, float y) {
         Deck.Slide slide = playing();
         if (slide != null) {
@@ -203,7 +207,9 @@ final class SlideView extends View implements Stage.Display {
             }
         }
         float room = 2.5f * Math.min(getWidth(), getHeight()) / 100f;
-        if (hud.door.open() && badge != null && x > badge[0] - room && x < badge[2] + room && y > badge[1] - room && y < badge[3] + room) {
+        if (hud.action() != null && badge != null && x > badge[0] - room && x < badge[2] + room && y > badge[1] - room && y < badge[3] + room) {
+            aboutLock = hud.action() == hud.lock;
+            heading = hud.heading();
             window = true;
             windowUsed = System.currentTimeMillis();
             tidy();
@@ -226,15 +232,21 @@ final class SlideView extends View implements Stage.Display {
         // Sliding off a button takes it back.
         if (part != Controls.doorAt(getWidth(), getHeight(), downX, downY)) return;
         if (part == Controls.OUTSIDE || part == Controls.DISMISS) closeWindow();
-        else if (part == Controls.CLOSE && hud.door.closable(System.currentTimeMillis())) touch.closeDoor();
+        else if (part == Controls.CLOSE && about(hud).closable(System.currentTimeMillis())) {
+            if (aboutLock) touch.lockDoor();
+            else touch.closeDoor();
+        }
     }
+
+    private Controls.Door about(Stage.Hud from) { return aboutLock ? from.lock : from.door; }
 
     /** Puts the window away a moment after the door has closed, or when nobody has touched it for a while. */
     private void tidy() {
         removeCallbacks(tidy);
         if (!window) return;
         long now = System.currentTimeMillis(), quiet = now - windowUsed;
-        if (hud.door.state.isEmpty() || !hud.door.moving(now) && quiet > (hud.door.shut() ? 3_500 : 30_000)) closeWindow();
+        Controls.Door door = about(hud);
+        if (door.state.isEmpty() || !door.moving(now) && quiet > (door.shut() ? 3_500 : 30_000)) closeWindow();
         else postDelayed(tidy, 1000);
         invalidate();
     }
@@ -329,7 +341,7 @@ final class SlideView extends View implements Stage.Display {
     public void hud(Stage.Hud next) {
         post(() -> {
             // The window stays a moment longer, so that the closed door is seen.
-            if (window && next.door.shut() && !hud.door.shut()) windowUsed = System.currentTimeMillis();
+            if (window && about(next).shut() && !about(hud).shut()) windowUsed = System.currentTimeMillis();
             hud = next;
             if (window) tidy();
             invalidate();
@@ -475,12 +487,12 @@ final class SlideView extends View implements Stage.Display {
             }
             Overlay.captions(pen, width, height, current.current.captions, (int) Math.round(255 * shown));
         }
-        badge = Overlay.clock(pen, width, height, now, zone, hud.clock, hud.readings, hud.door.open());
+        badge = Overlay.clock(pen, width, height, now, zone, hud.clock, hud.readings, hud.action() != null);
         Deck.Slide playing = playing();
         if (playing != null && drag == 0) Controls.sound(pen, width, height, stage.loud(playing), stage.volume());
         if (window) {
-            Controls.door(pen, width, height, hud.door, now);
-            if (visible && hud.door.moving(now)) postInvalidateOnAnimation();
+            Controls.door(pen, width, height, about(hud), heading, now);
+            if (visible && !aboutLock && hud.door.moving(now)) postInvalidateOnAnimation();
         }
         removeCallbacks(minute);
         if (visible && hud.clock != 0) postDelayed(minute, Overlay.untilNextMinute(now, zone) + 50);

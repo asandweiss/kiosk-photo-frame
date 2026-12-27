@@ -95,6 +95,7 @@ public class PhotoFramePlugin implements KioskPlugin {
         final long videoStorage;
         final int volume;
         final String door;
+        final String lock;
 
         Config(Map<String, Object> s) {
             StringBuilder joined = new StringBuilder();
@@ -126,6 +127,8 @@ public class PhotoFramePlugin implements KioskPlugin {
             volume = (int) number(s, "videoVolume", 20, 5, 100);
             String garage = entity(s, "doorEntity");
             door = garage.startsWith("cover.") ? garage : "";
+            String bolt = entity(s, "lockEntity");
+            lock = bolt.startsWith("lock.") ? bolt : "";
         }
 
         private static long storage(String choice) {
@@ -185,9 +188,18 @@ public class PhotoFramePlugin implements KioskPlugin {
     /** The slide whose video is moving, and when its time is up. */
     private volatile Deck.Slide playing;
     private volatile long playingUntil;
-    /** When the garage door was asked to close, or 0, and whether that was refused. */
-    private volatile long doorAsked;
-    private volatile boolean doorRefused;
+    /** When a door was asked to close or lock, or 0, and whether that was refused. */
+    private static final class Request {
+        volatile long asked;
+        volatile boolean refused;
+
+        void clear() {
+            asked = 0;
+            refused = false;
+        }
+    }
+
+    private final Request closing = new Request(), locking = new Request();
     private final Object soundLock = new Object();
     /** Counts requests for sound or silence, so a late answer to an old one is ignored. */
     private int soundTurn;
@@ -262,7 +274,8 @@ public class PhotoFramePlugin implements KioskPlugin {
             }
             @Override public void sound(Deck.Slide slide) { if (slide != null) unmute(slide); else mute(); }
             @Override public void volume(int step) { changeVolume(step); }
-            @Override public void closeDoor() { PhotoFramePlugin.this.closeDoor(); }
+            @Override public void closeDoor() { Config c = config; if (c != null) ask(closing, "cover", "close_cover", c.door); }
+            @Override public void lockDoor() { Config c = config; if (c != null) ask(locking, "lock", "lock", c.lock); }
             @Override public void metered(boolean now) { metered = now; }
         };
         host.publishScreensaverView(KEY, TITLE, new SlideView.Factory(stage, face(host, "regular.ttf"), face(host, "medium.ttf"), touch),
@@ -378,29 +391,31 @@ public class PhotoFramePlugin implements KioskPlugin {
         });
     }
 
-    /** The only thing this plugin ever changes in Home Assistant: closing the one door chosen in its settings. */
-    private void closeDoor() {
+    /**
+     * The only things this plugin ever changes in Home Assistant: closing the one garage door and locking the one lock
+     * chosen in its settings. Nothing here opens or unlocks.
+     */
+    private void ask(Request request, String domain, String service, String entity) {
         PluginHost h = host;
-        Config c = config;
-        if (h == null || c == null || c.door.isEmpty()) return;
+        if (h == null || entity.isEmpty()) return;
         long asked = System.currentTimeMillis();
-        doorAsked = asked;
-        doorRefused = false;
+        request.asked = asked;
+        request.refused = false;
         showHud();
         Map<String, Object> message = new HashMap<>();
         message.put("type", "call_service");
-        message.put("domain", "cover");
-        message.put("service", "close_cover");
-        message.put("target", Collections.singletonMap("entity_id", c.door));
+        message.put("domain", domain);
+        message.put("service", service);
+        message.put("target", Collections.singletonMap("entity_id", entity));
         try {
             h.haCall(message, (ok, data, error) -> {
-                if (ok || doorAsked != asked) return;
-                h.log("The garage door could not be closed: " + error);
-                doorRefused = true;
+                if (ok || request.asked != asked) return;
+                h.log((domain.equals("lock") ? "The door could not be locked: " : "The garage door could not be closed: ") + error);
+                request.refused = true;
                 showHud();
             });
         } catch (RuntimeException | LinkageError unavailable) {
-            doorRefused = true;
+            request.refused = true;
             showHud();
         }
     }
@@ -504,6 +519,7 @@ public class PhotoFramePlugin implements KioskPlugin {
             if (!c.weather.isEmpty()) wanted.add(c.weather);
             if (!c.house.isEmpty()) wanted.add(c.house);
             if (!c.door.isEmpty()) wanted.add(c.door);
+            if (!c.lock.isEmpty()) wanted.add(c.lock);
             if (!c.notes.isEmpty()) {
                 wanted.add(c.notes);
                 for (int i = 1; i <= noteParts(followed.get(c.notes)); i++) wanted.add(c.notes + "_" + i);
@@ -563,14 +579,18 @@ public class PhotoFramePlugin implements KioskPlugin {
     /** Caller holds readingsLock. */
     private void publishHud() {
         Config c = config;
-        Map<String, Object> garage = c.door.isEmpty() ? null : followed.get(c.door);
-        String state = Readings.usable(garage) ? (String) garage.get("state") : "";
+        String state = state(c.door), bolt = state(c.lock);
         // Shut, or opened again since: the last request is over.
-        if (state.equals("closed") || state.equals("opening")) {
-            doorAsked = 0;
-            doorRefused = false;
-        }
-        stage.hud(new Stage.Hud(c.clock, Readings.from(followed.get(c.weather), followed.get(c.house)), new Controls.Door(state, doorAsked, doorRefused)));
+        if (state.equals("closed") || state.equals("opening")) closing.clear();
+        if (bolt.equals("locked") || bolt.equals("unlocking")) locking.clear();
+        stage.hud(new Stage.Hud(c.clock, Readings.from(followed.get(c.weather), followed.get(c.house)), new Controls.Door(state, closing.asked, closing.refused),
+            new Controls.Door(bolt, locking.asked, locking.refused, true)));
+    }
+
+    /** Caller holds readingsLock. An entity's state, or empty when there is none. */
+    private String state(String entity) {
+        Map<String, Object> snapshot = entity.isEmpty() ? null : followed.get(entity);
+        return Readings.usable(snapshot) ? (String) snapshot.get("state") : "";
     }
 
     /** Photos change only while they are on screen, not while another screensaver runs. */
@@ -1320,6 +1340,7 @@ public class PhotoFramePlugin implements KioskPlugin {
         synchronized (readingsLock) {
             text.append(Readings.problem("Weather", c.weather, followed.get(c.weather)));
             text.append(Readings.problem("Garage door", c.door, followed.get(c.door)));
+            text.append(Readings.problem("Door lock", c.lock, followed.get(c.lock)));
             text.append(Readings.problem("Names and events", c.notes, followed.get(c.notes)));
             // An empty status is the usual, quiet state, so only a missing sensor is worth a word.
             Map<String, Object> house = followed.get(c.house);

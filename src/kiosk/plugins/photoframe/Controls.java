@@ -2,8 +2,8 @@
 package kiosk.plugins.photoframe;
 
 /**
- * What can be tapped on the photos: the sound button on a video, and the window that closes the garage door. Sizes are in
- * hundredths of the screen's short side.
+ * What can be tapped on the photos: the sound button on a video, and the window that closes the garage door or locks a door.
+ * Sizes are in hundredths of the screen's short side.
  */
 final class Controls {
     static final int NOTHING = 0, SPEAKER = 1, QUIETER = 2, LOUDER = 3;
@@ -82,25 +82,49 @@ final class Controls {
         /** When it was asked to close, or 0. */
         final long asked;
         final boolean refused;
+        /** A door's lock rather than a garage door. Its states are unlocked, unlocking, locking, locked, jammed and open. */
+        final boolean lock;
 
-        Door(String state, long asked, boolean refused) {
+        Door(String state, long asked, boolean refused) { this(state, asked, refused, false); }
+
+        Door(String state, long asked, boolean refused, boolean lock) {
             this.state = state;
             this.asked = asked;
             this.refused = refused;
+            this.lock = lock;
         }
 
         static final Door NONE = new Door("", 0, false);
+        static final Door NO_LOCK = new Door("", 0, false, true);
 
-        /** Not closed, so there is something to do about it. */
-        boolean open() { return state.equals("open") || state.equals("opening") || state.equals("closing"); }
+        /** Not closed or not locked, so there is something to do about it. */
+        boolean open() {
+            if (lock) return state.equals("unlocked") || state.equals("unlocking") || state.equals("locking") || jammed() || state.equals("open") || state.equals("opening");
+            return state.equals("open") || state.equals("opening") || state.equals("closing");
+        }
 
-        boolean shut() { return state.equals("closed"); }
+        boolean shut() { return state.equals(lock ? "locked" : "closed"); }
 
-        boolean moving(long now) { return !refused && !shut() && (state.equals("closing") || asked > 0 && now - asked < PATIENCE_MS); }
+        private boolean jammed() { return state.equals("jammed"); }
+
+        boolean moving(long now) {
+            return !refused && !shut() && !(lock && jammed()) && (state.equals(lock ? "locking" : "closing") || asked > 0 && now - asked < PATIENCE_MS);
+        }
 
         String title(long now) {
+            if (lock) {
+                return shut() ? "Locked" : moving(now) ? "Locking\u2026" : jammed() ? "Jammed" : refused ? "Could not lock" : asked > 0 ? "Still unlocked"
+                    : state.isEmpty() ? "Not connected" : "Unlocked";
+            }
             return shut() ? "Closed" : moving(now) ? "Closing\u2026" : refused ? "Could not close" : asked > 0 ? "Still open"
                 : state.isEmpty() ? "Not connected" : state.equals("opening") ? "Opening\u2026" : "Open";
+        }
+
+        /** Something went wrong, so the word is red. */
+        boolean wrong(long now) { return !shut() && !moving(now) && (refused || asked > 0 || lock && jammed()); }
+
+        String button(long now) {
+            return shut() ? (lock ? "Locked" : "Closed") : moving(now) ? (lock ? "Locking\u2026" : "Closing\u2026") : asked > 0 ? "Try again" : lock ? "Lock" : "Close";
         }
 
         boolean closable(long now) { return open() && !moving(now); }
@@ -118,12 +142,12 @@ final class Controls {
         return new float[] {(width - w) / 2, (height - h) / 2, (width + w) / 2, (height + h) / 2, u};
     }
 
-    static void door(Pen pen, int width, int height, Door door, long now) {
+    static void door(Pen pen, int width, int height, Door door, String name, long now) {
         pen.pill(0, 0, width, height, 0, 0x99101418);
         float[] b = window(width, height);
         float u = b[4], l = b[0], t = b[1], r = b[2], bottom = b[3], pad = 4 * u;
         pen.pill(l, t, r, bottom, 3.4f * u, PAPER);
-        pen.text("Garage door", l + pad, t + 8.6f * u, 4.2f * u, true, INK, 0);
+        pen.text(name, l + pad, t + 8.6f * u, 4.2f * u, true, INK, 0);
         float x = r - pad - 4 * u, y = t + 7.4f * u;
         pen.pill(x - 4 * u, y - 4 * u, x + 4 * u, y + 4 * u, 2 * u, WHITE);
         pen.line(x - 1.3f * u, y - 1.3f * u, x + 1.3f * u, y + 1.3f * u, 0.5f * u, INK);
@@ -132,10 +156,11 @@ final class Controls {
         pen.pill(l + pad, top, r - pad, base, 2.4f * u, WHITE);
         String word = door.title(now);
         float size = 5f * u;
-        pen.text(word, (l + r - pen.measure(word, size, false)) / 2, top + 7.4f * u, size, false, door.refused || word.equals("Still open") ? 0xFFC5221F : INK, 0);
-        garage(pen, (l + r) / 2, base - 2.6f * u, u, door.up(now));
+        pen.text(word, (l + r - pen.measure(word, size, false)) / 2, top + 7.4f * u, size, false, door.wrong(now) ? 0xFFC5221F : INK, 0);
+        if (door.lock) bolt(pen, (l + r) / 2, base - 2.6f * u, u, door.shut());
+        else garage(pen, (l + r) / 2, base - 2.6f * u, u, door.up(now));
         boolean ready = door.closable(now);
-        String text = door.shut() ? "Closed" : door.moving(now) ? "Closing\u2026" : door.asked > 0 ? "Try again" : "Close";
+        String text = door.button(now);
         float bt = bottom - 14.5f * u, bb = bottom - pad;
         pen.pill(l + pad, bt, r - pad, bb, 2.4f * u, ready ? ORANGE : 0xFFE3E1DA);
         size = 3.7f * u;
@@ -173,6 +198,34 @@ final class Controls {
                 if (deep > high) pen.pill(a, high, a + 4.05f * u, deep, 0.2f * u, 0xFFCBBFA8);
             }
         }
+    }
+
+    /** The edge of a door beside its frame, with the bolt across the gap only when it is locked. */
+    private static void bolt(Pen pen, float x, float ground, float u, boolean locked) {
+        float top = ground - 34 * u, edge = x + 6 * u, frame = x + 9 * u, right = x + 22 * u, left = x - 22 * u;
+        pen.pill(left, top, right, ground, 0.8f * u, 0xFFE9E3D6);
+        // The gap, then the frame and its metal plate.
+        pen.pill(edge - u, top, frame + u, ground, 0, 0xFF4A443C);
+        pen.pill(frame, top, frame + 7 * u, ground, 0, 0xFFF7F3EA);
+        pen.line(frame + 7 * u, top, frame + 7 * u, ground, 0.25f * u, 0xFFCFC7B6);
+        float y = top + 11 * u, low = top + 24 * u;
+        pen.pill(frame, y - 3.4f * u, frame + 1.6f * u, y + 3.4f * u, 0.3f * u, 0xFFB9BDC2);
+        pen.pill(frame, low - 2.8f * u, frame + 1.6f * u, low + 2.8f * u, 0.3f * u, 0xFFB9BDC2);
+        // The bolt, behind the door until it is thrown.
+        if (locked) pen.pill(edge - u, y - 1.5f * u, frame + 3.4f * u, y + 1.5f * u, 0.4f * u, 0xFF8D949B);
+        pen.pill(edge - u, low - 1.1f * u, frame + 1.2f * u, low + 1.1f * u, 0.4f * u, 0xFF8D949B);
+        pen.pill(left, top, edge, ground, 0.8f * u, 0xFF5F7D8C);
+        pen.pill(left + 3 * u, top + 3 * u, x - 6.5f * u, ground - 3 * u, 0.6f * u, 0xFF557180);
+        // The lock's knob lies flat when locked and stands up when not.
+        float kx = x - 0.5f * u;
+        pen.circle(kx, y, 4.2f * u, 0xFFC9CDD1);
+        pen.circle(kx, y, 3.4f * u, 0xFFE4E7EA);
+        int knob = locked ? 0xFF3F8F3A : 0xFFD93025;
+        if (locked) pen.pill(kx - 2.8f * u, y - 0.8f * u, kx + 2.8f * u, y + 0.8f * u, 0.8f * u, knob);
+        else pen.pill(kx - 0.8f * u, y - 2.8f * u, kx + 0.8f * u, y + 2.8f * u, 0.8f * u, knob);
+        // The handle.
+        pen.circle(kx, low, 2.6f * u, 0xFFC9CDD1);
+        pen.pill(kx - 10 * u, low - 0.95f * u, kx + 0.9f * u, low + 0.95f * u, 0.95f * u, 0xFFE4E7EA);
     }
 
     static int doorAt(int width, int height, float x, float y) {
