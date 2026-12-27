@@ -305,6 +305,12 @@ public final class FrameTest {
         check(asked.title(50_000).equals("Still open") && asked.closable(50_000), "It did not close");
         check(!shut.open() && shut.up(0) == 0 && !Controls.Door.NONE.open(), "Closed");
         check(new Controls.Door("open", 1000, true).title(1500).equals("Could not close"), "Refused");
+        Controls.Door loose = new Controls.Door("unlocked", 0, false, true), sent = new Controls.Door("unlocked", 1000, false, true);
+        check(loose.open() && loose.closable(5) && loose.title(5).equals("Unlocked") && loose.button(5).equals("Lock") && !loose.wrong(5), "Unlocked");
+        check(sent.moving(2000) && !sent.closable(2000) && sent.title(2000).equals("Locking\u2026"), "Locking");
+        check(sent.title(50_000).equals("Still unlocked") && sent.closable(50_000) && sent.button(50_000).equals("Try again") && sent.wrong(50_000), "It did not lock");
+        check(new Controls.Door("jammed", 1000, false, true).title(2000).equals("Jammed"), "Jammed");
+        check(new Controls.Door("locked", 0, false, true).shut() && !new Controls.Door("locked", 0, false, true).open() && !Controls.Door.NO_LOCK.open(), "Locked");
     }
 
     static void manyAtOnce() {

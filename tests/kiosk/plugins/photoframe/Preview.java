@@ -25,6 +25,8 @@ public final class Preview {
         frame(assets, new File(out, "event-phone.png"), 600, 1066, false, now, zone, badge, Arrays.asList(e + "Ann's College Graduation", "Ann, Bob, Cat and Dan \u00b7 May 12, 2006, Tucson"));
         for (int[] size : new int[][] {{1280, 800}, {600, 1066}}) {
             String shape = size[0] > size[1] ? "wide" : "tall";
+            window(assets, new File(out, "lock-open-" + shape + ".png"), size, new Controls.Door("unlocked", 0, false, true), 1000);
+            window(assets, new File(out, "lock-shut-" + shape + ".png"), size, new Controls.Door("locked", 0, false, true), 1000);
             window(assets, new File(out, "door-open-" + shape + ".png"), size, new Controls.Door("open", 0, false), 1000);
             window(assets, new File(out, "door-closing-" + shape + ".png"), size, new Controls.Door("open", 1000, false), 7500);
             window(assets, new File(out, "door-closed-" + shape + ".png"), size, new Controls.Door("closed", 0, false), 7500);
@@ -38,11 +40,11 @@ public final class Preview {
     }
 
     static void window(File assets, File out, int[] size, Controls.Door door, long now) throws Exception {
-        frame(assets, out, size[0], size[1], false, 1798303200000L, TimeZone.getTimeZone("America/Chicago"), new Readings("sunny", 64, "Garage open", Readings.ALERT), Collections.singletonList("Dec 24, 2026, Houston"));
+        frame(assets, out, size[0], size[1], false, 1798303200000L, TimeZone.getTimeZone("America/Chicago"), door.lock ? new Readings("sunny", 64, "Kitchen door unlocked", Readings.WARN) : new Readings("sunny", 64, "Garage open", Readings.ALERT), Collections.singletonList("Dec 24, 2026, Houston"));
         BufferedImage image = ImageIO.read(out);
         AwtPen pen = new AwtPen(image, assets);
         Controls.sound(pen, size[0], size[1], !door.shut(), 20);
-        Controls.door(pen, size[0], size[1], door, now);
+        Controls.door(pen, size[0], size[1], door, door.lock ? "Kitchen door" : "Garage door", now);
         ImageIO.write(image, "png", out);
     }
 
@@ -60,7 +62,7 @@ public final class Preview {
         AwtPen pen = new AwtPen(image, assets);
         Overlay.shade(pen, w, h);
         Overlay.captions(pen, w, h, captions, 255);
-        Overlay.clock(pen, w, h, now, zone, 12, readings, readings.status.startsWith("Garage"));
+        Overlay.clock(pen, w, h, now, zone, 12, readings, readings.status.startsWith("Garage") || readings.status.endsWith("unlocked"));
         if (pair || w < h) Controls.sound(pen, w, h, w < h, 20);
         ImageIO.write(image, "png", out);
     }

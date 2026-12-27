@@ -207,6 +207,28 @@ final class FrameLifeTest {
             host.factory.touch.closeDoor();
             FrameTest.check(host.calls.size() == 1, "Only a door that opens and closes");
 
+            // The lock: a button only while the badge is about it, locked on request, and never unlocked.
+            settings.put("houseEntity", "sensor.house");
+            settings.put("lockEntity", "lock.kitchen");
+            plugin.configure(settings);
+            plugin.onEvent("ks.ha.entity.lock.kitchen", FrameTest.snapshot("unlocked"));
+            plugin.onEvent("ks.ha.entity.sensor.house", FrameTest.snapshot("warn|Back door open"));
+            FrameTest.check(screen.hud.lock.open() && screen.hud.action() == null, "The badge is about something else");
+            plugin.onEvent("ks.ha.entity.sensor.house", FrameTest.snapshot("warn|Kitchen door unlocked"));
+            FrameTest.check(screen.hud.action() == screen.hud.lock && screen.hud.heading().equals("Kitchen door"), "A button: " + screen.hud.heading());
+            FrameTest.check(host.calls.size() == 1, "Left alone");
+            host.factory.touch.lockDoor();
+            Map<String, Object> call = host.calls.get(host.calls.size() - 1);
+            FrameTest.check(host.calls.size() == 2 && call.get("domain").equals("lock") && call.get("service").equals("lock")
+                && call.get("target").equals(Collections.singletonMap("entity_id", "lock.kitchen")), "Asked once: " + host.calls);
+            FrameTest.check(screen.hud.lock.refused && !screen.hud.door.refused, "Says that it failed");
+            plugin.onEvent("ks.ha.entity.lock.kitchen", FrameTest.snapshot("locked"));
+            FrameTest.check(screen.hud.lock.shut() && !screen.hud.lock.refused && screen.hud.action() == null, "Locked");
+            settings.put("lockEntity", "cover.garage");
+            plugin.configure(settings);
+            host.factory.touch.lockDoor();
+            FrameTest.check(host.calls.size() == 2, "Only a lock");
+
             // Without videos none come up.
             settings.put("playVideos", false);
             plugin.configure(settings);
