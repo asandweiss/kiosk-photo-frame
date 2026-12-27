@@ -70,6 +70,7 @@ final class FrameLifeTest {
             if (command.equals("setVolume")) volume = Double.parseDouble((String) arguments.get("percent"));
             if (command.equals("getVolume")) { callback.onResult(true, volume, null); return; }
             if (command.equals("getNowPlaying")) { callback.onResult(true, Collections.singletonMap("playing", music), null); return; }
+            if (command.equals("getLightLevel")) { callback.onResult(true, Collections.singletonMap("lux", 0.7), null); return; }
             info.put("screenWidth", 1280); info.put("screenHeight", 800);
             callback.onResult(true, command.equals("getDeviceInfo") ? info : false, null);
         }
@@ -89,6 +90,8 @@ final class FrameLifeTest {
         volatile Stage.Around around = Stage.Around.NONE;
         @Override public void hud(Stage.Hud next) { hud = next; }
         @Override public void around(Stage.Around next) { around = next; }
+        volatile float lux;
+        @Override public void light(float now) { lux = now; }
         boolean ready() { Stage.Around a = around; return last().current != null && a.center != null && a.center.slide == last().current.slide && a.after != null; }
         Stage.Scene last() { return scenes.get(scenes.size() - 1); }
         String ids() { return ids(last()); }
@@ -231,6 +234,9 @@ final class FrameLifeTest {
 
             // In the dark the view holds the photos, and they go on afterwards.
             FrameTest.check(screen.hud.night.on && screen.hud.night.lux == 3 && Math.abs(screen.hud.night.level - 0.4f) < 0.001f, "Night settings");
+            FrameTest.check(host.events.contains("device.light") && Math.abs(plugin.stage.lux() - 0.7f) < 0.001f, "The room's light at the start");
+            plugin.onEvent("ks.device.light", Collections.<String, Object>singletonMap("lux", 42.5));
+            FrameTest.check(screen.lux == 42.5f && plugin.stage.lux() == 42.5f, "And when it changes");
             settings.put("darkClock", false);
             plugin.configure(settings);
             FrameTest.await(() -> !screen.hud.night.on, "Night off");
