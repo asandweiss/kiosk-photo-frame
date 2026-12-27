@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "kiosk-photo-frame",
   "name": "Kiosk Photo Frame",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "apiVersion": 1,
   "minAndroidSdk": 24,
   "minAppVersion": "2026.12.34",
@@ -47,6 +47,9 @@
     },
     {
       "title": "Clock and weather"
+    },
+    {
+      "title": "In the dark"
     },
     {
       "title": "Photo details"
@@ -290,6 +293,38 @@
       "domains": [
         "lock"
       ]
+    },
+    {
+      "key": "darkClock",
+      "type": "boolean",
+      "title": "Only a clock in the dark",
+      "default": true,
+      "group": "In the dark",
+      "description": "When the light sensor finds the room dark, a dim clock on black replaces the photos. A red or amber house status still shows. Displays without a light sensor keep showing photos."
+    },
+    {
+      "key": "darkLux",
+      "type": "number",
+      "title": "Dark means",
+      "default": 3,
+      "group": "In the dark",
+      "description": "This much light or less, for ten seconds. Kiosk Satellite shows the current reading under Screen & Audio, Adaptive brightness.",
+      "min": 1,
+      "max": 50,
+      "step": 1,
+      "unit": "lx"
+    },
+    {
+      "key": "darkLevel",
+      "type": "number",
+      "title": "Brightness of the clock in the dark",
+      "default": 40,
+      "group": "In the dark",
+      "description": "On top of the brightness the display itself is set to.",
+      "min": 5,
+      "max": 100,
+      "step": 5,
+      "unit": "%"
     },
     {
       "key": "showEvents",
