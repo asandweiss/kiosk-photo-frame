@@ -64,6 +64,8 @@ public final class FrameTest {
         swipingBack();
         newPhotos();
         fingers();
+        touches();
+        manyAtOnce();
         holidays();
         notes();
         looks();
@@ -79,6 +81,9 @@ public final class FrameTest {
             "https://evil.example/", "https://photos.google.com:8443/", "https://me@photos.google.com/", "http://10.0.0.1/"}) {
             check(!Http.allowed(new java.net.URL(bad)), "Refused: " + bad);
         }
+        java.net.URL video = new java.net.URL("https://rr5---sn-x.googlevideo.com/videoplayback");
+        check(Http.allowedVideo(video) && !Http.allowed(video), "The video server, for videos only");
+        for (String bad : new String[] {"http://rr5.googlevideo.com/", "https://googlevideo.com.evil.example/", "https://evilgooglevideo.com/"}) check(!Http.allowedVideo(new java.net.URL(bad)), "Refused: " + bad);
         for (String bad : new String[] {"http://photos.app.goo.gl/a", "https://photos.google.com/album/x", "https://example.com/share/x", "file:///etc/hosts", "https://photos.google.com"}) {
             try { Album.validate(bad); throw new AssertionError("Accepted " + bad); } catch (IllegalArgumentException expected) { }
         }
@@ -105,7 +110,9 @@ public final class FrameTest {
                 : page(null, item("New", 3000, 4000, date(2026, 12, 25, 3), ",{\"146008172\":[1]}"), item("Old", 800, 600, 1, "")));
         };
         List<Album.Photo> album = new Album(http).load(LINK);
-        check(album.size() == 2, "Two photos, no video and no repeat: " + album.size());
+        check(album.size() == 3 && album.get(1).video && !album.get(0).video, "Two photos and a video, no repeat: " + album.size());
+        check(Album.sized(album.get(1), 9, 9).endsWith("-no") && !Album.sized(album.get(0), 9, 9).endsWith("-no"), "No play button");
+        album.remove(1);
         check(album.get(0).taken == date(1935, 2, 18, 12), "A date before 1970 is read");
         check(album.get(1).day() == Math.floorDiv(date(2026, 12, 24, 21), DAY), "The day is the one where it was taken");
         check(album.get(1).tall() && album.get(0).wide(), "Shapes");
@@ -268,6 +275,37 @@ public final class FrameTest {
 
     static Album.Photo at(String id, long day, int hour, int width, int height) {
         return new Album.Photo(id, "u", width, height, day * 86_400_000L + hour * 3_600_000L, 0, "");
+    }
+
+    static void touches() {
+        for (int[] size : new int[][] {{1920, 1200}, {384, 800}, {800, 384}}) {
+            int w = size[0], h = size[1];
+            float u = Math.min(w, h) / 100f, x = w - 13.9f * u, y = 13.9f * u;
+            check(Controls.soundAt(w, h, false, -1, x, y) == Controls.SPEAKER && Controls.soundAt(w, h, true, 20, x, y) == Controls.SPEAKER, "Speaker");
+            check(Controls.soundAt(w, h, true, 20, x - 11 * u, y) == Controls.LOUDER && Controls.soundAt(w, h, true, 20, x - 33 * u, y) == Controls.QUIETER
+                && Controls.soundAt(w, h, true, 20, x - 22 * u, y) == Controls.INSIDE_LEVEL, "Volume");
+            check(Controls.soundAt(w, h, false, -1, x - 33 * u, y) == Controls.NOTHING && Controls.soundAt(w, h, true, 20, w / 2f, h / 2f) == Controls.NOTHING, "Elsewhere");
+            check(Controls.doorAt(w, h, 2, 2) == Controls.OUTSIDE && Controls.doorAt(w, h, w / 2f, h / 2f) == Controls.INSIDE
+                && Controls.doorAt(w, h, w / 2f, h / 2f + 33 * u) == Controls.CLOSE, "Window");
+        }
+        Controls.Door open = new Controls.Door("open", 0, false), asked = new Controls.Door("open", 1000, false), shut = new Controls.Door("closed", 0, false);
+        check(open.closable(5) && open.title(5).equals("Open") && open.up(5) == 1, "Open");
+        check(!asked.closable(2000) && asked.moving(2000) && asked.up(60_000 - 47_000) > 0, "Closing");
+        check(asked.title(50_000).equals("Still open") && asked.closable(50_000), "It did not close");
+        check(!shut.open() && shut.up(0) == 0 && !Controls.Door.NONE.open(), "Closed");
+        check(new Controls.Door("open", 1000, true).title(1500).equals("Could not close"), "Refused");
+    }
+
+    static void manyAtOnce() {
+        Deck deck = new Deck(new Random(4));
+        List<Album.Photo> all = new ArrayList<>();
+        for (int i = 0; i < 2000; i++) all.add(photo("P" + i + "x", 4000, 3000, date(2020, 6, 1, 0)));
+        deck.album(all);
+        for (int i = 0; i < 400; i++) all.add(new Album.Photo(id("V" + i + "x"), LH3, 4000, 3000, 5, 0, KEY, true));
+        deck.album(all);
+        int moving = 0;
+        for (int i = 0; i < 200; i++) if (deck.draw(0, UTC, 0, 0, true, p -> true).first.video) moving++;
+        check(moving > 10 && moving < 70, "Hundreds of videos at once are spread out: " + moving);
     }
 
     static void holidays() {

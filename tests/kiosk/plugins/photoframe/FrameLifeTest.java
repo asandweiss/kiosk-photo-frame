@@ -22,6 +22,18 @@ final class FrameLifeTest {
         final List<String> albums = new CopyOnWriteArrayList<>();
         final List<String> places = new CopyOnWriteArrayList<>();
 
+        final List<String> saves = new CopyOnWriteArrayList<>();
+
+        /** The large copy is missing, as for small old videos. */
+        @Override public void save(String url, File file, long max) throws IOException {
+            if (down) throw new java.net.UnknownHostException("offline");
+            saves.add(url);
+            if (url.endsWith("=m22")) throw new IOException("HTTP 404");
+            byte[] bytes = new byte[5000];
+            System.arraycopy("....ftypmp42".getBytes(StandardCharsets.UTF_8), 0, bytes, 0, 12);
+            java.nio.file.Files.write(file.toPath(), bytes);
+        }
+
         @Override public Response request(String url, String form, int max) throws IOException {
             if (down) throw new java.net.UnknownHostException("offline");
             if (url.equals(FrameTest.LINK)) return new Response(200, FrameTest.SHARE, new byte[0]);
@@ -42,7 +54,9 @@ final class FrameLifeTest {
         final List<String> events = new CopyOnWriteArrayList<>();
         volatile String status = "";
         volatile SlideView.Factory factory;
-        volatile boolean touch, closes;
+        volatile boolean touch, closes, music;
+        volatile double volume = 60;
+        final List<Map<String, Object>> calls = new CopyOnWriteArrayList<>();
 
         Host(File dir) { this.dir = dir; }
         @Override public void publishScreensaverView(String key, String title, OverlayFactory f, boolean touch, boolean alarms, boolean closes) {
@@ -53,10 +67,13 @@ final class FrameLifeTest {
         @Override public void executeCommand(String command, Map<String, Object> arguments, CommandCallback callback) {
             commands.add(command);
             Map<String, Object> info = new HashMap<>();
+            if (command.equals("setVolume")) volume = Double.parseDouble((String) arguments.get("percent"));
+            if (command.equals("getVolume")) { callback.onResult(true, volume, null); return; }
+            if (command.equals("getNowPlaying")) { callback.onResult(true, Collections.singletonMap("playing", music), null); return; }
             info.put("screenWidth", 1280); info.put("screenHeight", 800);
             callback.onResult(true, command.equals("getDeviceInfo") ? info : false, null);
         }
-        @Override public void haCall(Map<String, Object> message, CommandCallback callback) { throw new AssertionError("Never sends anything to Home Assistant"); }
+        @Override public void haCall(Map<String, Object> message, CommandCallback callback) { calls.add(message); callback.onResult(false, null, "unreachable: x"); }
         @Override public String assetPath(String name) { return name; }
         @Override public String dataDirectory() { return dir.getPath(); }
         @Override public void status(String message, boolean error) { status = message; }
@@ -81,7 +98,7 @@ final class FrameLifeTest {
     static final Stage.Decoder DECODER = (image, w, h, fill) -> new Stage.Picture(null, null, w, h, fill, null);
 
     static PhotoFramePlugin plugin(Net net, AtomicLong skip) {
-        return new PhotoFramePlugin(net, net, DECODER, new Random(5)) { @Override long now() { return System.currentTimeMillis() + skip.get(); } };
+        return new PhotoFramePlugin(net, net, net, DECODER, new Random(5)) { @Override long now() { return System.currentTimeMillis() + skip.get(); } };
     }
 
     static Map<String, Object> settings() {
@@ -112,7 +129,7 @@ final class FrameLifeTest {
         for (int i = 0; i < 80; i++) items[i] = FrameTest.item("N" + i + "x", 3000, 4000, FrameTest.date(2020 + i / 20, 3, 1 + i / 2 % 10, 5 + i % 2), "");
         net.items = items;
         Stage.Decoder decoder = (image, w, h, fill) -> new Stage.Picture(null, null, w, h, fill, FrameTest.look(image[0], 0, 0));
-        PhotoFramePlugin plugin = new PhotoFramePlugin(net, net, decoder, new Random(5));
+        PhotoFramePlugin plugin = new PhotoFramePlugin(net, net, net, decoder, new Random(5));
         Host host = new Host(dir);
         plugin.start(host, settings());
         Screen screen = new Screen();
@@ -131,8 +148,77 @@ final class FrameLifeTest {
         plugin.stop();
     }
 
+    /** Videos: fetched ahead, given their own time, heard only when asked, and the door window's one command. */
+    static void videos() throws Exception {
+        File dir = FrameTest.temp();
+        try {
+            Net net = new Net();
+            String[] items = new String[40];
+            for (int i = 0; i < 40; i++) items[i] = FrameTest.item("N" + i + "x", 4000, 3000, FrameTest.date(2020, 3, 1 + i % 20, 5), i % 2 == 0 ? ",{\"76647426\":[9000]}" : "");
+            net.items = items;
+            Host host = new Host(dir);
+            PhotoFramePlugin plugin = plugin(net, new AtomicLong());
+            Map<String, Object> settings = settings();
+            settings.put("doorEntity", "cover.garage");
+            plugin.start(host, settings);
+            Screen screen = new Screen();
+            plugin.stage.attach(screen);
+            plugin.stage.resized(1280, 800);
+            FrameTest.await(() -> host.status.startsWith("20 photos and 20 videos."), "Status: " + host.status);
+            FrameTest.await(() -> screen.last().current != null, "A slide shows");
+            plugin.execute("video", Collections.<String, Object>emptyMap());
+            FrameTest.await(() -> screen.last().current.slide.first.video, "A video on request");
+            Deck.Slide slide = screen.last().current.slide;
+            FrameTest.await(() -> plugin.stage.video(slide) != null, "Its file arrives");
+            FrameTest.check(net.saves.get(0).endsWith("=m22") && net.saves.get(1).endsWith("=m18"), "The large copy first: " + net.saves);
+
+            // Its time is its own length, not the time per photo of ten minutes.
+            plugin.onEvent("ks.screensaver.state", Collections.<String, Object>singletonMap("active", true));
+            int scenes = screen.scenes.size();
+            Deck.Slide now = screen.last().current.slide;
+            host.factory.touch.playing(now, 9000);
+            host.factory.touch.sound(now);
+            FrameTest.check(plugin.stage.loud(now) && host.volume == 20 && plugin.stage.volume() == 20, "Heard, softly: " + host.volume);
+            host.factory.touch.volume(1);
+            FrameTest.check(host.volume == 27 && plugin.stage.volume() == 27, "One step louder");
+            host.factory.touch.sound(null);
+            FrameTest.check(!plugin.stage.loud(now) && host.volume == 60, "Silent, and the old volume is back");
+            host.music = true;
+            host.factory.touch.sound(now);
+            FrameTest.check(plugin.stage.loud(now) && host.volume == 60, "Music keeps its volume");
+            host.factory.touch.sound(null);
+            FrameTest.check(host.volume == 60, "Still");
+            host.factory.touch.playing(now, 1500);
+            FrameTest.await(() -> screen.scenes.size() > scenes && screen.last().current.slide != now, "Over when the video is");
+
+            // The garage door: closed on request, and never otherwise.
+            plugin.onEvent("ks.ha.entity.cover.garage", FrameTest.snapshot("open"));
+            FrameTest.check(screen.hud.door.open() && host.calls.isEmpty(), "Open, and left alone");
+            host.factory.touch.closeDoor();
+            FrameTest.check(host.calls.size() == 1 && host.calls.get(0).get("service").equals("close_cover")
+                && host.calls.get(0).get("target").equals(Collections.singletonMap("entity_id", "cover.garage")), "Asked once: " + host.calls);
+            FrameTest.check(screen.hud.door.refused, "Says that it failed");
+            plugin.onEvent("ks.ha.entity.cover.garage", FrameTest.snapshot("closed"));
+            FrameTest.check(screen.hud.door.shut() && !screen.hud.door.refused, "Closed");
+            settings.put("doorEntity", "lock.front");
+            plugin.configure(settings);
+            host.factory.touch.closeDoor();
+            FrameTest.check(host.calls.size() == 1, "Only a door that opens and closes");
+
+            // Without videos none come up.
+            settings.put("playVideos", false);
+            plugin.configure(settings);
+            for (int i = 0; i < 4; i++) next(plugin, screen, "next");
+            for (int i = 0; i < 12; i++) { next(plugin, screen, "next"); FrameTest.check(!screen.last().current.slide.first.video, "No videos"); }
+            plugin.stop();
+        } finally {
+            FrameTest.delete(dir);
+        }
+    }
+
     static void run() throws Exception {
         twins();
+        videos();
         File dir = FrameTest.temp();
         try {
             Net net = new Net();
