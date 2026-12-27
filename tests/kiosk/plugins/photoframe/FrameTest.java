@@ -65,6 +65,7 @@ public final class FrameTest {
         newPhotos();
         fingers();
         touches();
+        blur();
         manyAtOnce();
         holidays();
         notes();
@@ -275,6 +276,16 @@ public final class FrameTest {
 
     static Album.Photo at(String id, long day, int hour, int width, int height) {
         return new Album.Photo(id, "u", width, height, day * 86_400_000L + hour * 3_600_000L, 0, "");
+    }
+
+    static void blur() {
+        int w = 90, h = 128;
+        int[] p = new int[w * h];
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) p[y * w + x] = x < w / 2 ? 0xFF000000 : 0xFFFFFFFF;
+        Blur.soften(p, w, h, 5);
+        int step = 0;
+        for (int y = 0; y < h; y++) for (int x = 1; x < w; x++) step = Math.max(step, Math.abs((p[y * w + x] & 255) - (p[y * w + x - 1] & 255)));
+        check(step > 5 && step < 24 && p[0] == 0xFF000000 && p[w - 1] == 0xFFFFFFFF && p[64 * w + 45] == p[3 * w + 45], "A hard edge turns soft: " + step);
     }
 
     static void touches() {
