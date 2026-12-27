@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "kiosk-photo-frame",
   "name": "Kiosk Photo Frame",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "apiVersion": 1,
   "minAndroidSdk": 24,
   "minAppVersion": "2026.12.34",
@@ -179,6 +179,21 @@
       "default": true,
       "group": "Videos",
       "description": "The album's videos come up among the photos. They always start silent. Tap the speaker to hear one."
+    },
+    {
+      "key": "videoShare",
+      "type": "select",
+      "title": "How often a video comes up",
+      "default": "1 in 8",
+      "group": "Videos",
+      "description": "One slide in this many is a video. Each one is downloaded first, so it plays at once.",
+      "options": [
+        "1 in 20",
+        "1 in 12",
+        "1 in 8",
+        "1 in 5",
+        "1 in 3"
+      ]
     },
     {
       "key": "videoSeconds",
