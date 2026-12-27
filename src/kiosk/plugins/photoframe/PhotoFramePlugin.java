@@ -1109,7 +1109,7 @@ public class PhotoFramePlugin implements KioskPlugin {
                 text.append(String.format(Locale.getDefault(), " %,d saved on this display (%,d MB).", store.count(), store.bytes() / (1024 * 1024)));
             }
             if (c.videos && videos.count() > 0) {
-                text.append(String.format(Locale.getDefault(), " %,d videos saved (%,d MB).", videos.count(), videos.bytes() / (1024 * 1024)));
+                text.append(String.format(Locale.getDefault(), videos.count() == 1 ? " %,d video saved (%,d MB)." : " %,d videos saved (%,d MB).", videos.count(), videos.bytes() / (1024 * 1024)));
             }
             if (!c.notes.isEmpty() && notes.size() > 0) text.append(String.format(Locale.getDefault(), " Names and events for %,d.", notes.size()));
             if (albumAt > 0 && albumError.isEmpty()) {

@@ -10,8 +10,8 @@ import java.io.IOException;
 
 /** Decodes photos on the worker thread, at a reduced sample size so large ones fit in memory. */
 final class PhotoDecoder implements Stage.Decoder {
-    /** The blurred background is the photo at this fraction of its size, which the view stretches smoothly. */
-    private static final int BLUR_DIVISOR = 24;
+    /** The longer side of the blurred copy, before it is enlarged to fill the screen. */
+    private static final int SOFT_SIDE = 128;
 
     @Override
     public Stage.Picture decode(byte[] image, int maxWidth, int maxHeight, boolean fill) throws IOException {
@@ -19,16 +19,30 @@ final class PhotoDecoder implements Stage.Decoder {
             Bitmap bitmap = upright(image, maxWidth, maxHeight);
             int width = bitmap.getWidth(), height = bitmap.getHeight();
             Bitmap blurred = null;
-            if (!fill) {
-                // Two steps down keep the tiny copy smooth instead of picking scattered pixels.
-                Bitmap quarter = Bitmap.createScaledBitmap(bitmap, Math.max(1, width / 4), Math.max(1, height / 4), true);
-                blurred = Bitmap.createScaledBitmap(quarter, Math.max(1, width / BLUR_DIVISOR), Math.max(1, height / BLUR_DIVISOR), true);
-                if (quarter != blurred && quarter != bitmap) quarter.recycle();
-            }
+            if (!fill) blurred = soft(bitmap);
             return new Stage.Picture(bitmap, blurred, width, height, fill, look(bitmap));
         } catch (OutOfMemoryError tooLarge) {
             throw new IOException("Not enough memory to show that photo");
         }
+    }
+
+    /** A small copy, halved step by step and blurred so well that no edge is left to turn into blocks when enlarged. */
+    private static Bitmap soft(Bitmap bitmap) {
+        double scale = Math.min(1, (double) SOFT_SIDE / Math.max(bitmap.getWidth(), bitmap.getHeight()));
+        int width = Math.max(1, (int) Math.round(bitmap.getWidth() * scale)), height = Math.max(1, (int) Math.round(bitmap.getHeight() * scale));
+        Bitmap small = bitmap;
+        while (true) {
+            Bitmap next = Bitmap.createScaledBitmap(small, Math.max(width, small.getWidth() / 2), Math.max(height, small.getHeight() / 2), true);
+            boolean done = next.getWidth() == width && next.getHeight() == height;
+            if (small != bitmap && small != next) small.recycle();
+            small = next;
+            if (done) break;
+        }
+        int[] pixels = new int[width * height];
+        small.getPixels(pixels, 0, width, 0, 0, width, height);
+        if (small != bitmap) small.recycle();
+        Blur.soften(pixels, width, height, Math.max(1, Math.max(width, height) / 24));
+        return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888);
     }
 
     /** A tiny gray copy, halved step by step so that every pixel counts. */
