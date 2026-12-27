@@ -222,9 +222,12 @@ final class FrameLifeTest {
     static void quick() throws Exception {
         File dir = FrameTest.temp();
         try {
+            Set<String> stuck = java.util.concurrent.ConcurrentHashMap.newKeySet();
             Net net = new Net() {
                 @Override public Response request(String url, String form, int max) throws IOException {
                     try { Thread.sleep(30); } catch (InterruptedException e) { throw new IOException("Interrupted"); }
+                    // Now and then an answer never comes, the first time it is asked for.
+                    if (url.startsWith("https://lh3") && url.hashCode() % 7 == 0 && stuck.add(url)) throw new java.net.SocketTimeoutException("timeout");
                     return super.request(url, form, max);
                 }
             };
@@ -239,7 +242,7 @@ final class FrameLifeTest {
             plugin.stage.attach(screen);
             plugin.stage.resized(1280, 800);
             FrameTest.await(() -> screen.around.ahead() >= 12 && plugin.idle(), "A long line is ready: " + screen.around.ahead() + " " + host.status);
-            FrameTest.check(host.status.contains(" slides ready."), "Status: " + host.status);
+            FrameTest.check(host.status.contains(" slides ready.") && !host.status.contains("No internet") && !stuck.isEmpty(), "Status: " + host.status + stuck.size());
             List<Deck.Slide> line = new ArrayList<>();
             for (int round = 0; round < 2; round++) {
                 Stage.Around at = screen.around;
