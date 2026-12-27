@@ -66,7 +66,7 @@ final class Album {
 
     static final int MAX_PAGES = 100;
     private static final int MAX_PAGE_BYTES = 8 * 1024 * 1024;
-    private static final String RPC_ID = "snAcKc";
+    static final String LIST = "snAcKc";
     private static final String RPC_URL = "https://photos.google.com/_/PhotosUi/data/batchexecute?rpcids=";
     static final Pattern ID = Pattern.compile("[A-Za-z0-9_-]{16,128}");
     /** Album media is under /pw/ or the older bare path. Profile pictures live under /a/ and are left out. */
@@ -133,7 +133,7 @@ final class Album {
             String token = null;
             for (int number = 0; number < MAX_PAGES; number++) {
                 if (Thread.currentThread().isInterrupted()) throw new IOException("Interrupted");
-                String payload = call(http, RPC_ID, "[" + Json.quote(albumId) + "," + (token == null ? "null" : Json.quote(token))
+                String payload = call(http, LIST, "[" + Json.quote(albumId) + "," + (token == null ? "null" : Json.quote(token))
                     + ",null," + Json.quote(key) + "]", MAX_PAGE_BYTES);
                 // A page that fails fails the whole load, so half an album never replaces a good list.
                 int added = collect(payload, key, photos);

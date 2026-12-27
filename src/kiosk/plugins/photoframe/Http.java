@@ -104,7 +104,8 @@ interface Http {
                 active.add(connection);
                 try {
                     connection.setConnectTimeout(15_000);
-                    connection.setReadTimeout(30_000);
+                    // A photo or a place that takes this long is stuck, and asking again is faster than waiting.
+                    connection.setReadTimeout(video || url.getHost().endsWith(".goo.gl") || address.endsWith(Album.LIST) || url.getPath().startsWith("/share/") ? 30_000 : 8_000);
                     connection.setInstanceFollowRedirects(false);
                     connection.setRequestProperty("User-Agent", USER_AGENT);
                     connection.setRequestProperty("Accept-Language", "en-US,en;q=0.8");

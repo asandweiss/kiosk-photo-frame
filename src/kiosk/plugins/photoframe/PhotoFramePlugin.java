@@ -4,6 +4,7 @@ package kiosk.plugins.photoframe;
 import android.graphics.Typeface;
 import java.io.File;
 import java.io.IOException;
+import java.net.SocketTimeoutException;
 import java.text.DateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -220,7 +221,6 @@ public class PhotoFramePlugin implements KioskPlugin {
     private final Map<String, Future<Places>> places = new HashMap<>();
     private volatile boolean filling;
     private boolean readyFirst = true;
-    private long notedAt;
     /** How many slides to choose ahead. Tests change it. */
     int planned = PLANNED;
     private volatile Notes notes = Notes.NONE;
@@ -915,7 +915,6 @@ public class PhotoFramePlugin implements KioskPlugin {
                 // The next turn tries again.
             }
             around();
-            publishStatus();
         }
         if (more) onWorker(this::fillOne);
         else {
@@ -1184,7 +1183,12 @@ public class PhotoFramePlugin implements KioskPlugin {
         try {
             String url = Album.sized(photo, width, height);
             Future<Http.Response> coming = images.remove(url);
-            response = coming != null ? answer(coming) : http.request(url, null, MAX_IMAGE_BYTES);
+            try {
+                response = coming != null ? answer(coming) : http.request(url, null, MAX_IMAGE_BYTES);
+            } catch (SocketTimeoutException stuck) {
+                // One slow answer does not mean the internet is gone.
+                response = http.request(url, null, MAX_IMAGE_BYTES);
+            }
         } catch (IOException unreachable) {
             if (!stopped) offlineUntil = now() + OFFLINE_MS;
             saved = saved(photo, width, height, fill, true);
@@ -1288,10 +1292,6 @@ public class PhotoFramePlugin implements KioskPlugin {
 
     /** The line on the plugin's settings page. */
     private void publishStatus() {
-        if (now() - notedAt > 2000) {
-            notedAt = now();
-            note("memory: " + Crashes.memory() + ", " + loaded.size() + " slides loaded");
-        }
         PluginHost h = host;
         Config c = config;
         if (h == null || c == null || stopped) return;
