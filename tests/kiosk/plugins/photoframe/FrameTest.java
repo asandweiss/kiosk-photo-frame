@@ -314,9 +314,12 @@ public final class FrameTest {
         deck.album(all);
         for (int i = 0; i < 400; i++) all.add(new Album.Photo(id("V" + i + "x"), LH3, 4000, 3000, 5, 0, KEY, true));
         deck.album(all);
-        int moving = 0;
-        for (int i = 0; i < 200; i++) if (deck.draw(0, UTC, 0, 0, true, p -> true).first.video) moving++;
-        check(moving > 10 && moving < 70, "Hundreds of videos at once are spread out: " + moving);
+        Set<String> seen = new HashSet<>();
+        for (int i = 0; i < 300; i++) check(!deck.draw(0, UTC, 0, 0, true, p -> true).first.video, "Photos and videos are picked apart");
+        for (int i = 0; i < 400; i++) { Album.Photo v = deck.video(0, UTC, 0, 0, p -> true); check(v.video && seen.add(v.id), "Each video once a round"); }
+        check(deck.video(0, UTC, 0, 0, p -> true).video, "And then again");
+        Set<String> photos = new HashSet<>();
+        for (int i = 0; i < 1700; i++) check(photos.add(deck.draw(0, UTC, 0, 0, null, p -> true).first.id), "The photos' own round goes on");
     }
 
     static void holidays() {

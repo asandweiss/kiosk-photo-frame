@@ -98,7 +98,9 @@ final class FrameLifeTest {
     static final Stage.Decoder DECODER = (image, w, h, fill) -> new Stage.Picture(null, null, w, h, fill, null);
 
     static PhotoFramePlugin plugin(Net net, AtomicLong skip) {
-        return new PhotoFramePlugin(net, net, net, DECODER, new Random(5)) { @Override long now() { return System.currentTimeMillis() + skip.get(); } };
+        PhotoFramePlugin plugin = new PhotoFramePlugin(net, net, net, DECODER, new Random(5)) { @Override long now() { return System.currentTimeMillis() + skip.get(); } };
+        plugin.planned = 3;
+        return plugin;
     }
 
     static Map<String, Object> settings() {
@@ -216,8 +218,63 @@ final class FrameLifeTest {
         }
     }
 
+    /** Many swipes in a row, faster than anything loads, and videos that come up only once they can play. */
+    static void quick() throws Exception {
+        File dir = FrameTest.temp();
+        try {
+            Net net = new Net() {
+                @Override public Response request(String url, String form, int max) throws IOException {
+                    try { Thread.sleep(30); } catch (InterruptedException e) { throw new IOException("Interrupted"); }
+                    return super.request(url, form, max);
+                }
+            };
+            String[] items = new String[400];
+            for (int i = 0; i < 400; i++) items[i] = FrameTest.item("N" + i + "x", 4000, 3000, FrameTest.date(2020, 3, 1 + i % 20, 5), i % 4 == 0 ? ",{\"76647426\":[9000]}" : "");
+            net.items = items;
+            Host host = new Host(dir);
+            PhotoFramePlugin plugin = plugin(net, new AtomicLong());
+            plugin.planned = PhotoFramePlugin.PLANNED;
+            plugin.start(host, settings());
+            Screen screen = new Screen();
+            plugin.stage.attach(screen);
+            plugin.stage.resized(1280, 800);
+            FrameTest.await(() -> screen.around.ahead() >= 12 && plugin.idle(), "A long line is ready: " + screen.around.ahead() + " " + host.status);
+            FrameTest.check(host.status.contains(" slides ready."), "Status: " + host.status);
+            List<Deck.Slide> line = new ArrayList<>();
+            for (int round = 0; round < 2; round++) {
+                Stage.Around at = screen.around;
+                // The view turns twelve times by itself before the worker has had a chance.
+                for (int i = 0; i < 12; i++) {
+                    Stage.Layer to = at.after;
+                    FrameTest.check(to != null, "Swipe " + i + " has a slide waiting");
+                    if (to.slide.first.video) FrameTest.check(plugin.stage.video(to.slide) != null, "A video in line can play");
+                    at = at.from(to.slide);
+                    line.add(to.slide);
+                    host.factory.touch.hold();
+                    host.factory.touch.turned(to);
+                }
+                Deck.Slide last = at.center.slide;
+                FrameTest.await(() -> plugin.idle() && screen.last().current.slide == last && screen.around.center.slide == last && screen.around.ahead() >= 12, "Caught up");
+                FrameTest.check(screen.around.before.slide == line.get(line.size() - 2), "And the one before is the one before");
+            }
+            int videos = 0, since = 100;
+            for (Deck.Slide slide : line) {
+                since++;
+                if (!slide.first.video) continue;
+                FrameTest.check(since >= 8, "Videos keep their distance: " + since);
+                since = 0;
+                videos++;
+            }
+            FrameTest.check(videos >= 2, "Videos in the first 24: " + videos);
+            plugin.stop();
+        } finally {
+            FrameTest.delete(dir);
+        }
+    }
+
     static void run() throws Exception {
         twins();
+        quick();
         videos();
         File dir = FrameTest.temp();
         try {
@@ -314,6 +371,7 @@ final class FrameLifeTest {
             FrameTest.await(screen::ready, "Settled");
 
             // Saved photos are not downloaded twice.
+            FrameTest.await(plugin::idle, "Nothing left to load");
             int downloads = net.photos.size();
             FrameTest.check(new HashSet<>(net.photos).size() == downloads, "Nothing is downloaded twice");
 
