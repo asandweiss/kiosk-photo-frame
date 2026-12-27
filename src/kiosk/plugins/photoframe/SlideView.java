@@ -17,8 +17,13 @@ import android.graphics.RectF;
 import android.graphics.Region;
 import android.graphics.Shader;
 import android.graphics.Typeface;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.net.ConnectivityManager;
 import android.os.Build;
+import android.os.SystemClock;
 import android.view.MotionEvent;
 import android.view.TextureView;
 import android.view.VelocityTracker;
@@ -108,6 +113,24 @@ final class SlideView extends View implements Stage.Display {
     private String heading = "";
     private long windowUsed;
     private final Runnable tidy = this::tidy;
+    private final SensorManager sensors;
+    private final Sensor lightSensor;
+    private boolean listening;
+    private Dusk dusk = new Dusk(false);
+    /** The room is dark, so a clock on black replaces the photos. night is how far the one has faded into the other. */
+    private boolean dark;
+    private float night;
+    private ValueAnimator fading;
+    private final Runnable look = this::look;
+    private final SensorEventListener light = new SensorEventListener() {
+        @Override public void onSensorChanged(SensorEvent event) {
+            if (event.values.length == 0) return;
+            dusk.reading(event.values[0]);
+            look();
+        }
+
+        @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+    };
 
     SlideView(Context context, Stage stage, Typeface regular, Typeface medium, Touch touch) {
         super(context);
@@ -121,6 +144,8 @@ final class SlideView extends View implements Stage.Display {
         ViewConfiguration rules = ViewConfiguration.get(context);
         slop = rules.getScaledTouchSlop();
         flick = 350 * context.getResources().getDisplayMetrics().density;
+        sensors = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
+        lightSensor = sensors == null ? null : sensors.getDefaultSensor(Sensor.TYPE_LIGHT);
     }
 
     /** The photo follows the finger, with its neighbor right beside it. A tap closes the screensaver. */
@@ -151,7 +176,7 @@ final class SlideView extends View implements Stage.Display {
                 pressed = false;
                 return true;
             case MotionEvent.ACTION_MOVE:
-                if (!pressed) return true;
+                if (!pressed || dark) return true;
                 tracker.addMovement(event);
                 float dx = event.getX() - downX, dy = event.getY() - downY;
                 if (!dragging) {
@@ -239,6 +264,52 @@ final class SlideView extends View implements Stage.Display {
     }
 
     private Controls.Door about(Stage.Hud from) { return aboutLock ? from.lock : from.door; }
+
+    /** Reads the light sensor only while the photos are on screen and someone wants the clock in the dark. */
+    private void listen() {
+        boolean want = visible && hud.night.on && lightSensor != null;
+        if (want == listening) return;
+        listening = want;
+        removeCallbacks(look);
+        if (want) {
+            dusk = new Dusk(dark);
+            sensors.registerListener(light, lightSensor, SensorManager.SENSOR_DELAY_NORMAL);
+        } else {
+            sensors.unregisterListener(light);
+            if (!hud.night.on && dark) darken(false);
+        }
+    }
+
+    private void look() {
+        removeCallbacks(look);
+        if (!listening) return;
+        long now = SystemClock.elapsedRealtime();
+        if (dusk.dark(hud.night.lux, now) != dark) {
+            Deck.Slide slide = playing();
+            // Nobody loses a video they are listening to, or a photo or window under their finger.
+            if (!dark && (pressed || dragging || settling != null || window || slide != null && stage.loud(slide))) postDelayed(look, 1000);
+            else darken(!dark);
+            return;
+        }
+        long wait = dusk.due(now);
+        if (wait > 0) postDelayed(look, wait + 20);
+    }
+
+    private void darken(boolean next) {
+        dark = next;
+        if (next) touch.hold();
+        else touch.release();
+        sync();
+        if (fading != null) fading.cancel();
+        fading = ValueAnimator.ofFloat(night, next ? 1 : 0);
+        fading.setDuration(next ? 2000 : 700);
+        fading.addUpdateListener(step -> {
+            night = (Float) step.getAnimatedValue();
+            postInvalidateOnAnimation();
+        });
+        fading.start();
+        invalidate();
+    }
 
     /** Puts the window away a moment after the door has closed, or when nobody has touched it for a while. */
     private void tidy() {
@@ -343,6 +414,8 @@ final class SlideView extends View implements Stage.Display {
             // The window stays a moment longer, so that the closed door is seen.
             if (window && about(next).shut() && !about(hud).shut()) windowUsed = System.currentTimeMillis();
             hud = next;
+            listen();
+            if (listening) look();
             if (window) tidy();
             invalidate();
         });
@@ -368,6 +441,10 @@ final class SlideView extends View implements Stage.Display {
         if (player == null || dragging || settling != null) return;
         Stage.Scene now = scene;
         if (now == null || now.current == null || getWindowToken() == null) {
+            player.stop();
+            return;
+        }
+        if (dark) {
             player.stop();
             return;
         }
@@ -407,6 +484,7 @@ final class SlideView extends View implements Stage.Display {
     protected void onWindowVisibilityChanged(int visibility) {
         super.onWindowVisibilityChanged(visibility);
         visible = visibility == VISIBLE;
+        listen();
         if (player != null) player.visible(visible);
         if (visible) post(sync);
         if (visible) invalidate();
@@ -417,7 +495,14 @@ final class SlideView extends View implements Stage.Display {
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
         visible = false;
+        listen();
         closeWindow();
+        if (fading != null) fading.cancel();
+        if (dark) {
+            dark = false;
+            touch.release();
+        }
+        night = 0;
         removeCallbacks(sync);
         if (player != null) player.stop();
         if (settling != null) settling.end();
@@ -444,6 +529,24 @@ final class SlideView extends View implements Stage.Display {
     }
 
     private void draw(Canvas canvas, int width, int height) {
+        // In full darkness the photos are not even drawn.
+        if (night < 1) slides(canvas, width, height);
+        if (width == 0 || height == 0) return;
+        pen.canvas = canvas;
+        long now = System.currentTimeMillis();
+        TimeZone zone = TimeZone.getDefault();
+        if (night > 0) badge = Overlay.night(pen, width, height, now, zone, hud.clock, hud.readings, hud.action() != null, hud.night.level, night);
+        if (window) {
+            Controls.door(pen, width, height, about(hud), heading, now);
+            if (night > 0) pen.pill(0, 0, width, height, 0, (int) (0x99 * night) << 24);
+            if (visible && !aboutLock && hud.door.moving(now)) postInvalidateOnAnimation();
+        }
+        removeCallbacks(minute);
+        if (visible && (hud.clock != 0 || night > 0)) postDelayed(minute, Overlay.untilNextMinute(now, zone) + 50);
+        pen.canvas = null;
+    }
+
+    private void slides(Canvas canvas, int width, int height) {
         Stage.Scene current = scene;
         Stage.Layer moving = current == null || player == null || width == 0 || height == 0 ? null
             : current.current != null && player.showing(current.current.slide) ? current.current
@@ -490,12 +593,6 @@ final class SlideView extends View implements Stage.Display {
         badge = Overlay.clock(pen, width, height, now, zone, hud.clock, hud.readings, hud.action() != null);
         Deck.Slide playing = playing();
         if (playing != null && drag == 0) Controls.sound(pen, width, height, stage.loud(playing), stage.volume());
-        if (window) {
-            Controls.door(pen, width, height, about(hud), heading, now);
-            if (visible && !aboutLock && hud.door.moving(now)) postInvalidateOnAnimation();
-        }
-        removeCallbacks(minute);
-        if (visible && hud.clock != 0) postDelayed(minute, Overlay.untilNextMinute(now, zone) + 50);
         pen.canvas = null;
     }
 

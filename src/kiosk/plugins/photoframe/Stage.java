@@ -120,15 +120,31 @@ final class Stage {
         }
     }
 
+    /** What a dark room does: show only a clock, at or below this much light, this bright from 0 to 1. Immutable. */
+    static final class Night {
+        static final Night OFF = new Night(false, 0, 1);
+        final boolean on;
+        final float lux;
+        final float level;
+
+        Night(boolean on, float lux, float level) {
+            this.on = on;
+            this.lux = lux;
+            this.level = level;
+        }
+    }
+
     /** The clock and readings, and the doors the badge can open a window about. */
     static final class Hud {
-        static final Hud NONE = new Hud(0, Readings.NONE, Controls.Door.NONE, Controls.Door.NO_LOCK);
+        static final Hud NONE = new Hud(0, Readings.NONE, Controls.Door.NONE, Controls.Door.NO_LOCK, Night.OFF);
         final int clock;
         final Readings readings;
         final Controls.Door door;
         final Controls.Door lock;
+        final Night night;
 
-        Hud(int clock, Readings readings, Controls.Door door, Controls.Door lock) {
+        Hud(int clock, Readings readings, Controls.Door door, Controls.Door lock, Night night) {
+            this.night = night;
             this.clock = clock;
             this.readings = readings;
             this.door = door;

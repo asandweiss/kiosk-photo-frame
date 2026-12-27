@@ -103,6 +103,42 @@ final class Overlay {
         return new float[] {left, bottom - 4.9f * unit, left + wide, bottom};
     }
 
+    /**
+     * What a dark room gets instead of photos: a large warm clock in the middle of a black screen, and below it the badge,
+     * but only when it is red or amber. level dims it all, from 0 to 1. Returns where the badge is, like clock().
+     */
+    static float[] night(Pen pen, int width, int height, long now, TimeZone zone, int clock, Readings readings, boolean arrow, float level, float shown) {
+        int alpha = Math.round(255 * Math.max(0, Math.min(1, shown))) << 24;
+        float unit = Math.min(width, height) / 100f;
+        pen.pill(0, 0, width, height, 0, alpha);
+        int hours = clock == 0 ? 12 : clock;
+        // As large for 1:05 as for 10:19, so that it never changes size.
+        float size = Math.min(60 * unit, 0.62f * width / pen.measure("10:09", 1000, true) * 1000);
+        String time = time(now, hours, zone);
+        pen.text(time, (width - pen.measure(time, size, true)) / 2, height / 2f + size * 0.36f, size, true, alpha | dim(0xF0DDB0, level), 0);
+        if (readings.status.isEmpty() || !important(readings)) return null;
+        boolean red = readings.level.equals(Readings.ALERT);
+        float text = 4.4f * unit, wide = pen.measure(readings.status, text, true) + (arrow ? 7.6f : 4.8f) * unit;
+        float left = (width - wide) / 2, bottom = Math.min(height - 6 * unit, height / 2f + size * 0.36f + 17 * unit), top = bottom - 7.2f * unit;
+        pen.pill(left, top, left + wide, bottom, 1.5f * unit, alpha | dim(badgeColor(readings.level), level));
+        int ink = alpha | (red ? dim(0xFFFFFF, Math.min(1, level * 1.6f)) : 0);
+        pen.text(readings.status, left + 2.4f * unit, bottom - 2.1f * unit, text, true, ink, 0);
+        if (arrow) {
+            float x = left + wide - 2.4f * unit, y = bottom - 3.6f * unit, arm = 1.15f * unit;
+            pen.line(x - arm, y - arm, x, y, 0.55f * unit, ink);
+            pen.line(x - arm, y + arm, x, y, 0.55f * unit, ink);
+        }
+        return new float[] {left, top, left + wide, bottom};
+    }
+
+    /** Worth showing in the dark. "Alarm on" is not. */
+    static boolean important(Readings readings) { return readings.level.equals(Readings.ALERT) || readings.level.equals(Readings.WARN); }
+
+    private static int dim(int rgb, float level) {
+        int r = Math.round((rgb >> 16 & 255) * level), g = Math.round((rgb >> 8 & 255) * level), b = Math.round((rgb & 255) * level);
+        return r << 16 | g << 8 | b;
+    }
+
     /** The photos' own lines at the lower right, the left photo's on top. alpha fades them with the photos. */
     static void captions(Pen pen, int width, int height, List<String> lines, int alpha) {
         float unit = Math.min(width, height) / 100f;

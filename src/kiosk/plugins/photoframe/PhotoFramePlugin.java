@@ -96,6 +96,7 @@ public class PhotoFramePlugin implements KioskPlugin {
         final int volume;
         final String door;
         final String lock;
+        final Stage.Night night;
 
         Config(Map<String, Object> s) {
             StringBuilder joined = new StringBuilder();
@@ -127,6 +128,8 @@ public class PhotoFramePlugin implements KioskPlugin {
             volume = (int) number(s, "videoVolume", 20, 5, 100);
             String garage = entity(s, "doorEntity");
             door = garage.startsWith("cover.") ? garage : "";
+            night = new Stage.Night(!Boolean.FALSE.equals(s.get("darkClock")), (float) number(s, "darkLux", 3, 1, 50),
+                (float) number(s, "darkLevel", 40, 5, 100) / 100);
             String bolt = entity(s, "lockEntity");
             lock = bolt.startsWith("lock.") ? bolt : "";
         }
@@ -177,7 +180,7 @@ public class PhotoFramePlugin implements KioskPlugin {
     private ExecutorService fetchers;
     private ScheduledFuture<?> pending;
     private int generation;
-    /** A finger is on the photo, so no timer may start. */
+    /** A finger is on the photo, or it is dark and none shows, so no timer may start. */
     private volatile boolean held;
     private final Object readingsLock = new Object();
     /** The newest snapshot of each Home Assistant entity being followed, null until one arrives. */
@@ -584,7 +587,7 @@ public class PhotoFramePlugin implements KioskPlugin {
         if (state.equals("closed") || state.equals("opening")) closing.clear();
         if (bolt.equals("locked") || bolt.equals("unlocking")) locking.clear();
         stage.hud(new Stage.Hud(c.clock, Readings.from(followed.get(c.weather), followed.get(c.house)), new Controls.Door(state, closing.asked, closing.refused),
-            new Controls.Door(bolt, locking.asked, locking.refused, true)));
+            new Controls.Door(bolt, locking.asked, locking.refused, true), c.night));
     }
 
     /** Caller holds readingsLock. An entity's state, or empty when there is none. */
@@ -654,10 +657,10 @@ public class PhotoFramePlugin implements KioskPlugin {
 
     private synchronized int currentGeneration() { return generation; }
 
-    /** Starts the time per photo over. */
+    /** Starts the time per photo over, or loads the first one. */
     private void resume() {
         Config c = config;
-        if (c != null && active && screenOn && !held) schedule(time(c), Step.NEXT);
+        if (c != null && active && screenOn && !held) schedule(stage.scene().current == null ? 0 : time(c), Step.NEXT);
     }
 
     private void swiped(Runnable work) {
