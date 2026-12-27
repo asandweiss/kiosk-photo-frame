@@ -13,6 +13,7 @@ the way a smart display does.
 - Videos play among the photos, silently until you tap the speaker
 - Tap the badge while the garage is open to close it, or while a door is unlocked to lock it, without leaving the photos
 - In a dark room, only a large dim clock on black, and red or amber badges. The light sensor decides
+- The cover, title and artist of what this display is playing, under the weather, only while music plays
 - Photos and videos saved on the display, so it keeps going when the internet does not
 - Photos follow your finger as you swipe left and right. Tap to go to the dashboard
 
