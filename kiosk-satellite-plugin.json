@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "kiosk-photo-frame",
   "name": "Kiosk Photo Frame",
-  "version": "1.8.0",
+  "version": "1.8.1",
   "apiVersion": 1,
   "minAndroidSdk": 24,
   "minAppVersion": "2026.12.34",
@@ -82,7 +82,7 @@
       "title": "Space for saved photos",
       "default": "1 GB",
       "group": "Album",
-      "description": "Photos are kept on this display so it works without the internet. The ones shown longest ago make way for new ones. At least 500 MB always stays free.",
+      "description": "Photos are kept on this display so it works without the internet. The ones shown longest ago make way for new ones. When the display has less than 250 MB free, they replace each other instead of using more.",
       "options": [
         "Off",
         "250 MB",
