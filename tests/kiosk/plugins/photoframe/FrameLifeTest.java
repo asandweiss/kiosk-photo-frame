@@ -155,6 +155,80 @@ final class FrameLifeTest {
         plugin.stop();
     }
 
+    /** A display short of space still goes through every video, replacing old files, and a restart does not begin again. */
+    static void littleSpace() throws Exception {
+        File dir = FrameTest.temp();
+        try {
+            Net net = new Net();
+            String[] items = new String[80];
+            for (int i = 0; i < 80; i++) items[i] = FrameTest.item("N" + i + "x", 4000, 3000, FrameTest.date(2020, 3, 1 + i % 20, 5), i % 4 == 0 ? ",{\"76647426\":[9000]}" : "");
+            net.items = items;
+            File films = new File(dir, "videos");
+            java.util.concurrent.atomic.AtomicBoolean full = new java.util.concurrent.atomic.AtomicBoolean();
+            java.util.function.ToLongFunction<File> space = folder -> {
+                File[] files = films.listFiles((d, name) -> name.endsWith(".mp4"));
+                // Once full it stays full, whatever is deleted here.
+                if (files != null && files.length >= 6) full.set(true);
+                return full.get() ? Store.KEEP_FREE - 1000 : Store.KEEP_FREE + 100_000_000L;
+            };
+            Set<String> seen = new HashSet<>();
+            for (int start = 0; start < 2; start++) {
+                Host host = new Host(dir);
+                PhotoFramePlugin plugin = plugin(net, new AtomicLong());
+                plugin.space = space;
+                Map<String, Object> settings = settings();
+                settings.put("videoShare", "1 in 3");
+                plugin.start(host, settings);
+                Screen screen = new Screen();
+                plugin.stage.attach(screen);
+                plugin.stage.resized(1280, 800);
+                FrameTest.await(() -> screen.last().current != null, "A slide shows");
+                for (int i = 0; i < 400 && seen.size() < (start == 0 ? 10 : 18); i++) {
+                    Album.Photo photo = screen.last().current.slide.first;
+                    if (photo.video) FrameTest.check(seen.add(photo.id), "Start " + start + ": a video came back after only " + seen.size() + " of 20");
+                    FrameTest.await(plugin::idle, "Settled");
+                    Thread.sleep(5);
+                    next(plugin, screen, "next");
+                }
+                FrameTest.check(seen.size() >= (start == 0 ? 10 : 18), "Start " + start + ": only " + seen.size() + " of 20 videos came up. " + host.status);
+                FrameTest.check(films.listFiles().length <= 8, "Old videos made way: " + films.listFiles().length);
+                plugin.stop();
+            }
+        } finally {
+            FrameTest.delete(dir);
+        }
+    }
+
+    /** Which copy is taken: 720p when it is small enough, else 360p, else the large one after all. */
+    static void copies() throws Exception {
+        String[] cases = {"1/9", "99/9", "99/0", "0/9"}, wanted = {"=m22", "=m18", "=m22", "=m18"};
+        for (int i = 0; i < cases.length; i++) {
+            File dir = FrameTest.temp();
+            long big = Long.parseLong(cases[i].split("/")[0]) * 1024 * 1024, small = Long.parseLong(cases[i].split("/")[1]) * 1024 * 1024;
+            List<String> took = new CopyOnWriteArrayList<>();
+            Http http = new Http() {
+                @Override public Response request(String url, String form, int max) { throw new AssertionError(); }
+                @Override public void abort() {}
+                @Override public void save(String url, File file, long max) throws IOException {
+                    long size = url.endsWith("=m22") ? big : small;
+                    if (size == 0 || size > max) throw new IOException("No");
+                    java.nio.file.Files.write(file.toPath(), "....ftypmp42".getBytes(StandardCharsets.UTF_8));
+                    took.add(url.substring(url.length() - 4));
+                }
+            };
+            Videos videos = new Videos(http, () -> true, () -> { });
+            videos.space = folder -> 4L * Store.KEEP_FREE;
+            videos.open(dir);
+            videos.limit(1L << 30);
+            Album.Photo video = new Album.Photo(FrameTest.id("V" + i + "x"), FrameTest.LH3 + "v", 4000, 3000, 5, 0, FrameTest.KEY, true);
+            videos.want(Collections.singletonList(video));
+            FrameTest.await(() -> videos.has(video.id), "Case " + cases[i]);
+            FrameTest.check(took.equals(Collections.singletonList(wanted[i])), "Case " + cases[i] + " took " + took);
+            videos.stop();
+            FrameTest.delete(dir);
+        }
+    }
+
     /** Videos: fetched ahead, given their own time, heard only when asked, and the door window's one command. */
     static void videos() throws Exception {
         File dir = FrameTest.temp();
@@ -341,6 +415,8 @@ final class FrameLifeTest {
         twins();
         quick();
         videos();
+        littleSpace();
+        copies();
         File dir = FrameTest.temp();
         try {
             Net net = new Net();
