@@ -68,19 +68,21 @@ interface Http {
         }
 
         /** What to do with an answer. */
-        private interface Body { void take(int status, String url, InputStream in) throws IOException; }
+        private interface Body { void take(int status, String url, long length, InputStream in) throws IOException; }
 
         @Override
         public Response request(String address, String form, int maxBytes) throws IOException {
             Response[] answer = new Response[1];
-            exchange(address, form, false, (status, url, in) -> answer[0] = new Response(status, url, in == null ? new byte[0] : read(in, maxBytes)));
+            exchange(address, form, false, (status, url, length, in) -> answer[0] = new Response(status, url, in == null ? new byte[0] : read(in, maxBytes)));
             return answer[0];
         }
 
         @Override
         public void save(String address, File file, long maxBytes) throws IOException {
-            exchange(address, null, true, (status, url, in) -> {
+            exchange(address, null, true, (status, url, length, in) -> {
                 if (status != 200 || in == null) throw new IOException("Google Photos returned HTTP " + status + " for a video");
+                // Known beforehand, so nothing is downloaded in vain. -1 when the server does not say.
+                if (length > maxBytes) throw new IOException("Video larger than " + maxBytes + " bytes");
                 try (InputStream from = in; OutputStream out = new FileOutputStream(file)) {
                     byte[] buffer = new byte[65536];
                     long size = 0;
@@ -128,12 +130,20 @@ interface Http {
                         if (status != 307 && status != 308) form = null;
                         continue;
                     }
-                    body.take(status, url.toString(), status >= 400 ? connection.getErrorStream() : connection.getInputStream());
+                    body.take(status, url.toString(), length(connection), status >= 400 ? connection.getErrorStream() : connection.getInputStream());
                     return;
                 } finally {
                     active.remove(connection);
                     connection.disconnect();
                 }
+            }
+        }
+
+        private static long length(HttpURLConnection connection) {
+            try {
+                return Long.parseLong(connection.getHeaderField("Content-Length"));
+            } catch (NumberFormatException unknown) {
+                return -1;
             }
         }
 

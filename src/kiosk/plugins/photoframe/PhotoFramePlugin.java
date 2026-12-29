@@ -30,6 +30,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.function.ToLongFunction;
 import java.util.regex.Pattern;
 import me.jxl.kiosk.plugins.KioskPlugin;
 import me.jxl.kiosk.plugins.PluginHost;
@@ -783,6 +784,7 @@ public class PhotoFramePlugin implements KioskPlugin {
             deck.move(turns);
             shown = to;
             loaded.put(to.slide, to);
+            seen(to.slide);
         }
         stage.followed();
         // The view ignores this while it is further ahead, and otherwise it is what it shows already.
@@ -813,6 +815,7 @@ public class PhotoFramePlugin implements KioskPlugin {
                 forget();
                 albumFor = c.links;
                 deck.album(store.loadAlbum(c.links));
+                deck.shown(store.shown());
                 if (deck.photos().isEmpty()) stage.show(Stage.Scene.message("Loading photos..."));
             }
             refreshAlbum(c);
@@ -845,7 +848,9 @@ public class PhotoFramePlugin implements KioskPlugin {
             } catch (RuntimeException | LinkageError unavailable) {
                 // The slideshow works without saving.
             }
-            store = new Store(folder);
+            store = new Store(folder, space);
+            videos.space = space;
+            deck.again(store::again);
             videos.open(folder);
         }
         store.limit(c.storage);
@@ -917,7 +922,9 @@ public class PhotoFramePlugin implements KioskPlugin {
         albumAt = now();
         albumError = "";
         broken.clear();
+        boolean first = before == 0;
         deck.album(found);
+        if (first) deck.shown(store.shown());
         store.saveAlbum(links, found);
         // Photos taken out of the album leave the display too, unless so many are gone that Google may have slipped.
         if (found.size() * 2 >= before) {
@@ -950,7 +957,14 @@ public class PhotoFramePlugin implements KioskPlugin {
             deck.forgetTrail();
             loaded.clear();
             step = Step.TURN;
-        } else if (!size().equals(loadedFor)) loaded.clear();
+        } else if (!size().equals(loadedFor)) {
+            loaded.clear();
+            // Neither do the ones still waiting in line.
+            for (int turns = 1; deck.peek(turns) != null; ) {
+                Deck.Slide slide = deck.peek(turns);
+                if (slide.second != null && slide.first.tall() != wideScreen(c)) deck.drop(slide); else turns++;
+            }
+        }
         loadedFor = size();
         if (step == Step.REDRAW && shown != null) {
             // Settings that change how it looks apply to the photos already loaded.
@@ -980,7 +994,14 @@ public class PhotoFramePlugin implements KioskPlugin {
         deck.move(back ? -1 : 1);
         stage.show(Stage.Scene.slide(shown, next, now(), fade ? c.fadeMs : 0, c.focus));
         shown = next;
+        seen(shown.slide);
         prepare(c);
+    }
+
+    /** Remembers what was on screen, also after a restart. */
+    private void seen(Deck.Slide slide) {
+        store.shown(slide.first.id);
+        if (slide.second != null) store.shown(slide.second.id);
     }
 
     /** Writes the captions of the slides already loaded again. */
@@ -1092,13 +1113,18 @@ public class PhotoFramePlugin implements KioskPlugin {
 
     /** Keeps a few videos picked. The first may be one that is here already, so that it need not be waited for. */
     private void pickVideos(Config c) {
-        upcoming.removeIf(video -> !c.videos || videos.failed(video.id));
+        for (Album.Photo video : new ArrayList<>(upcoming)) {
+            if (c.videos && !videos.failed(video.id)) continue;
+            upcoming.remove(video);
+            // It keeps its turn for later this round.
+            deck.giveBack(video);
+        }
         while (c.videos && upcoming.size() < VIDEOS_READY) {
             boolean only = offline() || metered, first = upcoming.isEmpty() && readyFirst;
             readyFirst = false;
             Predicate<Album.Photo> usable = video -> !broken.contains(video.id) && !videos.failed(video.id) && !waiting(video.id)
                 && (!only && !first || videos.has(video.id) && (!only || store.has(video.id)));
-            Album.Photo video = deck.video(now(), TimeZone.getDefault(), c.share, c.days, usable);
+            Album.Photo video = first ? deck.unshownVideo(usable) : deck.video(now(), TimeZone.getDefault(), c.share, c.days, usable);
             if (video == null && first) continue;
             if (video == null) break;
             upcoming.add(video);
@@ -1409,6 +1435,9 @@ public class PhotoFramePlugin implements KioskPlugin {
         return new int[] {Math.max(1, (int) Math.round(size[0] * scale)), Math.max(1, (int) Math.round(size[1] * scale))};
     }
 
+    /** The display's free space. Tests replace it. */
+    ToLongFunction<File> space = File::getUsableSpace;
+
     /** The current time. Tests replace it. */
     long now() { return System.currentTimeMillis(); }
 
@@ -1432,6 +1461,7 @@ public class PhotoFramePlugin implements KioskPlugin {
             if (c.videos && videos.count() > 0) {
                 text.append(String.format(Locale.getDefault(), videos.count() == 1 ? " %,d video saved (%,d MB)." : " %,d videos saved (%,d MB).", videos.count(), videos.bytes() / (1024 * 1024)));
             }
+            if (c.videos && videos.full()) text.append(" No room on this display for new videos.");
             if (!c.notes.isEmpty() && notes.size() > 0) text.append(String.format(Locale.getDefault(), " Names and events for %,d.", notes.size()));
             if (albumAt > 0 && albumError.isEmpty()) {
                 text.append(" Album checked at ").append(DateFormat.getTimeInstance(DateFormat.SHORT, Locale.getDefault()).format(new Date(albumAt))).append('.');

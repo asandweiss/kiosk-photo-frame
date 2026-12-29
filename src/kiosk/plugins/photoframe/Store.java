@@ -15,11 +15,15 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.ToLongFunction;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -29,8 +33,10 @@ import java.util.regex.Pattern;
  * slideshow just downloads again. Worker thread only.
  */
 final class Store {
-    /** Never leave the display with less free space than this. */
-    static final long KEEP_FREE = 500L * 1024 * 1024;
+    /** The display's own space. Below this much, a new photo or video takes the place of older ones instead of adding to them. */
+    static final long KEEP_FREE = 250L * 1024 * 1024;
+    /** Nothing is saved, not even for a moment, that leaves less than this. */
+    static final long LEAST_FREE = 100L * 1024 * 1024;
     private static final Pattern NAME = Pattern.compile("(" + Album.ID + ")\\.(\\d{1,5})x(\\d{1,5})\\.photo");
 
     private static final class Saved {
@@ -54,12 +60,18 @@ final class Store {
     private final Map<String, Places> places = new HashMap<>();
     /** When each place was asked for. */
     private final Map<String, Long> asked = new HashMap<>();
+    private final ToLongFunction<File> space;
+    /** The photos and videos that had their turn this round, so that a restart does not begin again. */
+    private final Set<String> shown = new HashSet<>();
     private long total;
     private long limit;
 
+    Store(File folder) { this(folder, File::getUsableSpace); }
+
     /** folder is null when the kiosk offers no storage, which leaves everything unsaved. */
-    Store(File folder) {
+    Store(File folder, ToLongFunction<File> space) {
         this.folder = folder;
+        this.space = space;
         this.photos = folder == null ? null : new File(folder, "photos");
         if (folder == null) return;
         photos.mkdirs();
@@ -75,6 +87,9 @@ final class Store {
                     add(name.group(1), new Saved(file, Integer.parseInt(name.group(2)), Integer.parseInt(name.group(3)), file.length()));
                 } else file.delete();
             }
+        }
+        for (String line : lines("shown.txt")) {
+            if (Album.ID.matcher(line).matches()) shown.add(line);
         }
         List<String> told = lines("places.txt");
         for (String line : told) {
@@ -134,8 +149,12 @@ final class Store {
     void write(String id, int width, int height, byte[] image) {
         if (photos == null || limit <= 0 || image.length > limit || !Album.ID.matcher(id).matches()) return;
         remove(id);
+        long before = total;
         trim(image.length);
-        if (photos.getUsableSpace() - image.length < KEEP_FREE) return;
+        // Short of space, the ones shown longest ago make way for exactly this one.
+        while (space.applyAsLong(photos) - image.length < KEEP_FREE && before - total < image.length && !saved.isEmpty()) remove(saved.keySet().iterator().next());
+        long left = space.applyAsLong(photos) - image.length;
+        if (left < LEAST_FREE || left < KEEP_FREE && before - total < image.length) return;
         File file = new File(photos, id + "." + width + "x" + height + ".photo");
         if (replace(file, image)) add(id, new Saved(file, width, height, image.length));
     }
@@ -165,6 +184,26 @@ final class Store {
             total -= entry.bytes;
             entry.file.delete();
         }
+    }
+
+    /** What had its turn this round. */
+    Set<String> shown() { return shown; }
+
+    void shown(String id) {
+        if (!shown.add(id) || folder == null || !Album.ID.matcher(id).matches()) return;
+        try (OutputStream out = new FileOutputStream(new File(folder, "shown.txt"), true)) {
+            out.write((id + "\n").getBytes(StandardCharsets.UTF_8));
+        } catch (IOException full) {
+            // It may come up again after a restart.
+        }
+    }
+
+    /** A new round began for these. */
+    void again(Collection<String> ids) {
+        if (!shown.removeAll(ids) || folder == null) return;
+        StringBuilder text = new StringBuilder();
+        for (String id : shown) text.append(id).append('\n');
+        replace(new File(folder, "shown.txt"), text.toString().getBytes(StandardCharsets.UTF_8));
     }
 
     /** What is known about a photo's place, or null when nobody has asked yet. */

@@ -12,11 +12,12 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.TimeZone;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 /**
  * Decides which photos come next. Every photo shows once before any repeats, except that some turns go to photos taken
- * around today's date in any year, each of those at most once a day. Remembers what was shown, pairs included, so
+ * around today's date in any year, each of those at most once a day, or once a round for videos. Remembers what was shown, pairs included, so
  * swiping back shows exactly the same slide. Worker thread only.
  */
 final class Deck {
@@ -59,8 +60,15 @@ final class Deck {
     /** Slides shown, the one on screen and the ones prepared to follow it. */
     private final List<Slide> trail = new ArrayList<>();
     private int at = -1;
+    /** Told which photos or videos begin a new round. */
+    private Consumer<List<String>> again = ids -> { };
 
     Deck(Random random) { this.random = random; }
+
+    void again(Consumer<List<String>> told) { again = told; }
+
+    /** Leaves out what had its turn before a restart. */
+    void shown(Set<String> ids) { round.removeIf(photo -> ids.contains(photo.id)); }
 
     List<Album.Photo> photos() { return all; }
 
@@ -117,19 +125,45 @@ final class Deck {
         return pick(now, zone, share, days, true, usable);
     }
 
+    /** A usable video that has not had its turn this round, or null. */
+    Album.Photo unshownVideo(Predicate<Album.Photo> usable) {
+        Album.Photo video = last(round, photo -> photo.video && usable.test(photo));
+        if (video != null) take(video);
+        return video;
+    }
+
     private Album.Photo pick(long now, TimeZone zone, double share, int days, boolean video, Predicate<Album.Photo> allowed) {
         Predicate<Album.Photo> usable = photo -> photo.video == video && allowed.test(photo);
         prepareNear(now, zone, share > 0 ? days : -1);
         Album.Photo first = null;
-        if (!near.isEmpty() && random.nextDouble() < share) first = last(near, usable);
+        if (!near.isEmpty() && random.nextDouble() < share) {
+            // There are far fewer videos, so the ones from around today do not come back every day either.
+            Set<String> waiting = new HashSet<>();
+            if (video) for (Album.Photo photo : round) if (photo.video) waiting.add(photo.id);
+            first = last(near, video ? photo -> waiting.contains(photo.id) && usable.test(photo) : usable);
+        }
         if (first == null) first = last(round, usable);
         if (first == null) {
+            int left = 0, count = 0;
+            for (Album.Photo photo : round) if (photo.video == video) left++;
+            for (Album.Photo photo : all) if (photo.video == video) count++;
+            if (left * 10 > count) {
+                // Many are only out of reach for now, such as without the internet. Repeat one and keep the round.
+                List<Album.Photo> here = new ArrayList<>(), others = new ArrayList<>();
+                for (Album.Photo photo : all) if (usable.test(photo)) here.add(photo);
+                for (Album.Photo photo : here) if (!recent(photo.id, here.size() / 2)) others.add(photo);
+                if (others.isEmpty()) others = here;
+                return others.isEmpty() ? null : others.get(random.nextInt(others.size()));
+            }
             // Everything usable of this kind has been shown: start its next round.
             round.removeIf(photo -> photo.video == video);
-            List<Album.Photo> again = new ArrayList<>();
-            for (Album.Photo photo : all) if (photo.video == video) again.add(photo);
-            Collections.shuffle(again, random);
-            round.addAll(again);
+            List<Album.Photo> next = new ArrayList<>();
+            for (Album.Photo photo : all) if (photo.video == video) next.add(photo);
+            Collections.shuffle(next, random);
+            round.addAll(next);
+            List<String> ids = new ArrayList<>();
+            for (Album.Photo photo : next) ids.add(photo.id);
+            again.accept(ids);
             Slide before = trail.isEmpty() ? null : trail.get(trail.size() - 1);
             first = last(round, photo -> usable.test(photo) && (before == null || !before.holds(photo.id)));
             if (first == null) first = last(round, usable);
@@ -137,6 +171,12 @@ final class Deck {
         }
         take(first);
         return first;
+    }
+
+    /** Whether a photo is on one of the last slides in line. */
+    private boolean recent(String id, int slides) {
+        for (int i = trail.size() - 1; i >= Math.max(0, trail.size() - Math.max(1, slides)); i--) if (trail.get(i).holds(id)) return true;
+        return false;
     }
 
     /** Another partner for a photo whose first one will not do. Null when it should show alone. */
@@ -149,6 +189,7 @@ final class Deck {
     /** Puts back a photo that was drawn but not shown, to come up some other time this round. */
     void giveBack(Album.Photo photo) {
         shownToday.remove(photo.id);
+        round.removeIf(other -> other.id.equals(photo.id));
         round.add(round.size() - random.nextInt(Math.min(BACK_WITHIN, round.size()) + 1), photo);
     }
 
