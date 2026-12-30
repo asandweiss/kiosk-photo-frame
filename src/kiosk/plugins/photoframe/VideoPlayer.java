@@ -64,10 +64,12 @@ final class VideoPlayer implements TextureView.SurfaceTextureListener {
         }
     }
 
-    void loud(boolean now) {
-        if (now == loud) return;
+    /** Whether it can be heard from now on, and could not before. */
+    boolean loud(boolean now) {
+        if (now == loud) return false;
         loud = now;
         if (player != null) player.setVolume(loud ? 1 : 0, loud ? 1 : 0);
+        return now;
     }
 
     /** Puts the picture exactly where the still one is drawn. */

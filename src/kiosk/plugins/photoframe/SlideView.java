@@ -211,8 +211,6 @@ final class SlideView extends View implements Stage.Display {
             switch (Controls.soundAt(getWidth(), getHeight(), loud, stage.volume(), x, y)) {
                 case Controls.SPEAKER:
                     touch.sound(loud ? null : slide);
-                    // Someone who wants to hear it gets to hear all of it.
-                    if (!loud) touch.playing(slide, player.left());
                     return;
                 case Controls.LOUDER: touch.volume(1); return;
                 case Controls.QUIETER: touch.volume(-1); return;
@@ -452,7 +450,8 @@ final class SlideView extends View implements Stage.Display {
         // A saved video that makes way for others can go on playing.
         if (video != null) player.play(now.current.slide, video);
         else if (!player.showing(now.current.slide)) player.stop();
-        player.loud(stage.loud(now.current.slide));
+        // Someone who wants to hear it gets to hear all of it.
+        if (player.loud(stage.loud(now.current.slide))) touch.playing(now.current.slide, player.left());
         placeVideo();
     }
 

@@ -68,7 +68,7 @@ public class PhotoFramePlugin implements KioskPlugin {
     private static final String PROBLEM = " Problem: ";
 
     /** What a turn does. The timed ones fade. After a swipe the photo simply appears, since the finger already moved it. */
-    private enum Step { NEXT, BACK, TURN, TURN_BACK, REDRAW, VIDEO }
+    private enum Step { NEXT, BACK, TURN, TURN_BACK, REDRAW, VIDEO, LAST_VIDEO, SOUND }
 
     /** The settings, checked. */
     static final class Config {
@@ -185,6 +185,11 @@ public class PhotoFramePlugin implements KioskPlugin {
     private int generation;
     /** A finger is on the photo, or it is dark and none shows, so no timer may start. */
     private volatile boolean held;
+    /** Someone is talking to the assistant, which may be about the slide on screen, so it stays. Since when, or 0. */
+    private volatile long talking;
+    /** A video to be heard once the assistant is quiet. */
+    private volatile Deck.Slide soon;
+    private static final long TALK_MS = 2 * MINUTE;
     private final Object readingsLock = new Object();
     /** The newest snapshot of each Home Assistant entity being followed, null until one arrives. */
     private final Map<String, Map<String, Object>> followed = new LinkedHashMap<>();
@@ -301,6 +306,7 @@ public class PhotoFramePlugin implements KioskPlugin {
         host.subscribe("screensaver.state");
         host.subscribe("screensaver.view");
         host.subscribe("screen.state");
+        host.subscribe("voice.state");
         // Kiosk Satellite's own reading, which also knows sensors that Android hides, or a Home Assistant sensor chosen there.
         host.subscribe("device.light");
         host.executeCommand("getLightLevel", Collections.<String, Object>emptyMap(), (ok, data, error) -> {
@@ -463,7 +469,7 @@ public class PhotoFramePlugin implements KioskPlugin {
         time = Math.max(1000, time - (time > 4 * c.fadeMs ? c.fadeMs : 0) - 100);
         playing = slide;
         playingUntil = System.currentTimeMillis() + time;
-        if (active && screenOn && !held) schedule(time, Step.NEXT);
+        if (active && screenOn && !held && talking == 0) schedule(time, Step.NEXT);
     }
 
     /** How long the slide on screen still has: the rest of its video, or the usual time. */
@@ -499,6 +505,14 @@ public class PhotoFramePlugin implements KioskPlugin {
             case "next": schedule(0, Step.NEXT); break;
             case "previous": schedule(0, Step.BACK); break;
             case "video": schedule(0, Step.VIDEO); break;
+            case "lastVideo": schedule(0, Step.LAST_VIDEO); break;
+            case "soundOn": schedule(0, Step.SOUND); break;
+            case "soundOff":
+                soon = null;
+                mute();
+                break;
+            case "louder": if (loud()) changeVolume(2); else schedule(0, Step.SOUND); break;
+            case "quieter": if (loud()) changeVolume(-2); break;
             case "reload":
                 onWorker(() -> {
                     albumAt = 0;
@@ -511,6 +525,32 @@ public class PhotoFramePlugin implements KioskPlugin {
         }
     }
 
+    private boolean loud() {
+        Stage.Layer now = stage.scene().current;
+        return now != null && stage.loud(now.slide);
+    }
+
+    /** Nothing changes by itself while someone talks to the assistant. A video then gets the time it missed. */
+    private void talk(boolean now) {
+        long since = talking;
+        if (now) {
+            if (since > 0) return;
+            long mine = System.currentTimeMillis();
+            talking = mine;
+            cancel();
+            // In case nobody says that it is over.
+            later(TALK_MS, () -> { if (talking == mine) talk(false); });
+        } else if (since > 0) {
+            talking = 0;
+            playingUntil += System.currentTimeMillis() - since;
+            Deck.Slide wanted = soon;
+            soon = null;
+            Stage.Layer shows = stage.scene().current;
+            if (wanted != null && shows != null && shows.slide == wanted) unmute(wanted);
+            resume();
+        }
+    }
+
     @Override
     public void onEvent(String event, Map<String, Object> payload) {
         if (payload == null) return;
@@ -520,6 +560,9 @@ public class PhotoFramePlugin implements KioskPlugin {
         } else if (event.equals("ks.screensaver.view")) {
             view = payload.get("view") instanceof String ? (String) payload.get("view") : null;
             update();
+        } else if (event.equals("ks.voice.state")) {
+            Object state = payload.get("state");
+            talk(state instanceof String && !state.equals("idle"));
         } else if (event.equals("ks.device.light")) {
             light(payload.get("lux"));
         } else if (event.equals("ks.player.state")) {
@@ -529,7 +572,7 @@ public class PhotoFramePlugin implements KioskPlugin {
             if (on == screenOn) return;
             screenOn = on;
             if (!on) cancel();
-            else if (active) schedule(0, Step.NEXT);
+            else if (active && talking == 0) schedule(0, Step.NEXT);
         } else if (event.startsWith("ks." + ENTITY)) {
             synchronized (readingsLock) {
                 String id = event.substring(("ks." + ENTITY).length());
@@ -760,7 +803,7 @@ public class PhotoFramePlugin implements KioskPlugin {
     /** Starts the time per photo over, or loads the first one. */
     private void resume() {
         Config c = config;
-        if (c != null && active && screenOn && !held) schedule(stage.scene().current == null ? 0 : time(c), Step.NEXT);
+        if (c != null && active && screenOn && !held && talking == 0) schedule(stage.scene().current == null ? 0 : time(c), Step.NEXT);
     }
 
     private void swiped(Runnable work) {
@@ -834,7 +877,7 @@ public class PhotoFramePlugin implements KioskPlugin {
             if (!stopped) {
                 publishStatus();
                 // A display that is off or showing something else waits, except to get its first photo.
-                if (active && screenOn || shown == null && !c.links.isEmpty() && !deck.photos().isEmpty()) scheduleAfter(mine, again);
+                if (active && screenOn && !held && talking == 0 || shown == null && !c.links.isEmpty() && !deck.photos().isEmpty()) scheduleAfter(mine, again);
             }
         }
     }
@@ -972,6 +1015,23 @@ public class PhotoFramePlugin implements KioskPlugin {
             prepare(c);
             return;
         }
+        boolean hear = step == Step.SOUND;
+        if (hear) {
+            // Someone who asked a moment too late means the video that just ended. Without one, the next video is heard.
+            Deck.Slide now = shown == null ? null : shown.slide, before = deck.peek(-1);
+            if (now != null && now.first.video) {
+                hear(now);
+                return;
+            }
+            step = before != null && before.first.video ? Step.BACK : Step.VIDEO;
+        }
+        if (step == Step.LAST_VIDEO) {
+            int turns = -1;
+            while (deck.peek(turns) != null && !deck.peek(turns).first.video) turns--;
+            if (deck.peek(turns) == null) return;
+            deck.move(turns + 1);
+            step = Step.BACK;
+        }
         boolean back = step == Step.BACK || step == Step.TURN_BACK, fade = step == Step.NEXT || step == Step.BACK;
         Stage.Layer next = null;
         if (step == Step.VIDEO) {
@@ -995,7 +1055,13 @@ public class PhotoFramePlugin implements KioskPlugin {
         stage.show(Stage.Scene.slide(shown, next, now(), fade ? c.fadeMs : 0, c.focus));
         shown = next;
         seen(shown.slide);
+        if (hear && shown.slide.first.video) hear(shown.slide);
         prepare(c);
+    }
+
+    /** Lets a video be heard, after the assistant has said its piece. */
+    private void hear(Deck.Slide slide) {
+        if (talking > 0) soon = slide; else unmute(slide);
     }
 
     /** Remembers what was on screen, also after a restart. */
