@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "kiosk-photo-frame",
   "name": "Kiosk Photo Frame",
-  "version": "1.8.1",
+  "version": "1.9.0",
   "apiVersion": 1,
   "minAndroidSdk": 24,
   "minAppVersion": "2026.12.34",
@@ -29,6 +29,26 @@
     {
       "id": "video",
       "title": "Play a video"
+    },
+    {
+      "id": "lastVideo",
+      "title": "Back to the last video"
+    },
+    {
+      "id": "soundOn",
+      "title": "Video sound on"
+    },
+    {
+      "id": "soundOff",
+      "title": "Video sound off"
+    },
+    {
+      "id": "louder",
+      "title": "Video louder"
+    },
+    {
+      "id": "quieter",
+      "title": "Video quieter"
     },
     {
       "id": "reload",
