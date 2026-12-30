@@ -272,6 +272,42 @@ final class FrameLifeTest {
             host.factory.touch.playing(now, 1500);
             FrameTest.await(() -> screen.scenes.size() > scenes && screen.last().current.slide != now, "Over when the video is");
 
+            // By voice: the slide waits while someone talks, and the sound comes on once the assistant is quiet.
+            host.music = false;
+            plugin.execute("video", Collections.<String, Object>emptyMap());
+            FrameTest.await(() -> screen.last().current.slide.first.video, "A video again");
+            Deck.Slide film = screen.last().current.slide;
+            FrameTest.await(() -> plugin.stage.video(film) != null, "Its file");
+            FrameTest.await(plugin::idle, "Settled");
+            FrameTest.check(host.events.contains("voice.state"), "Hears about the assistant");
+            host.factory.touch.playing(film, 9000);
+            plugin.onEvent("ks.voice.state", Collections.<String, Object>singletonMap("state", "listening"));
+            host.factory.touch.playing(film, 300);
+            Thread.sleep(1500);
+            FrameTest.check(screen.last().current.slide == film, "It waits while someone talks");
+            plugin.execute("soundOn", Collections.<String, Object>emptyMap());
+            Thread.sleep(200);
+            FrameTest.check(!plugin.stage.loud(film) && host.volume == 60, "Silent while the assistant speaks");
+            plugin.onEvent("ks.voice.state", Collections.<String, Object>singletonMap("state", "idle"));
+            FrameTest.check(plugin.stage.loud(film) && host.volume == 20, "Then heard");
+            plugin.execute("louder", Collections.<String, Object>emptyMap());
+            FrameTest.check(host.volume == 34, "Louder: " + host.volume);
+            plugin.execute("soundOff", Collections.<String, Object>emptyMap());
+            FrameTest.check(!plugin.stage.loud(film) && host.volume == 60, "Silent again");
+            host.factory.touch.playing(film, 60_000);
+            // Asked too late, with the next photo already on screen: back to the video, and heard.
+            next(plugin, screen, "next");
+            while (screen.last().current.slide.first.video) next(plugin, screen, "next");
+            Deck.Slide photo = screen.last().current.slide;
+            plugin.execute("lastVideo", Collections.<String, Object>emptyMap());
+            FrameTest.await(() -> screen.last().current.slide.first.video, "Back to the last video");
+            next(plugin, screen, "next");
+            if (!screen.last().current.slide.first.video) {
+                plugin.execute("soundOn", Collections.<String, Object>emptyMap());
+                FrameTest.await(() -> screen.last().current.slide.first.video && plugin.stage.loud(screen.last().current.slide), "The one just missed is heard");
+            }
+            plugin.execute("soundOff", Collections.<String, Object>emptyMap());
+
             // The garage door: closed on request, and never otherwise.
             plugin.onEvent("ks.ha.entity.cover.garage", FrameTest.snapshot("open"));
             FrameTest.check(screen.hud.door.open() && host.calls.isEmpty(), "Open, and left alone");
