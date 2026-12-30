@@ -31,6 +31,7 @@ final class Videos {
     static final long LARGE = 60L * 1024 * 1024;
     static final long MAX_BYTES = 200L * 1024 * 1024;
     private static final String END = ".mp4";
+    private static final String PART = ".part";
     private static final long RETRY_MS = 10 * 60_000L;
 
     private final Http http;
@@ -152,16 +153,15 @@ final class Videos {
 
     private boolean download(Album.Photo photo) {
         if (!Album.ID.matcher(photo.id).matches()) return false;
-        File part = new File(folder, photo.id + ".part");
+        File part = new File(folder, photo.id + PART);
         for (int attempt = 0; attempt <= SIZES.length; attempt++) {
             // The last attempt takes the large copy after all.
             String size = SIZES[attempt % SIZES.length];
             try {
                 long max;
                 synchronized (this) {
-                    long free = space.applyAsLong(folder);
-                    // What is here already may be replaced, but the download needs its room before anything is deleted.
-                    max = Math.min(Math.min(MAX_BYTES, limit), Math.min(Math.max(0, free - Store.KEEP_FREE) + total, free - Store.LEAST_FREE));
+                    // The download needs its room before anything is deleted for it.
+                    max = Math.min(Math.min(MAX_BYTES, limit), space.applyAsLong(folder) - Store.LEAST_FREE);
                     full = max <= 0;
                 }
                 if (max <= 0) return false;
@@ -212,25 +212,28 @@ final class Videos {
 
     /**
      * Makes way for a video of this size that is on the display already but not counted yet, or for none. The ones shown
-     * longest ago go first. When the display is short of space, no more go than the new one takes. False when it will not fit.
+     * longest ago go first. False when it will not fit.
      */
     private boolean trim(long extra) {
         Set<String> near = new HashSet<>();
         for (Album.Photo photo : wanted) near.add(photo.id);
         Iterator<Map.Entry<String, File>> oldest = saved.entrySet().iterator();
-        long before = total;
-        while ((total + extra > limit || crowded(before - total, extra)) && oldest.hasNext()) {
+        while (total + extra > limit && oldest.hasNext()) {
             Map.Entry<String, File> entry = oldest.next();
             if (near.contains(entry.getKey())) continue;
             total -= entry.getValue().length();
             entry.getValue().delete();
             oldest.remove();
         }
-        return total + extra <= limit && !crowded(before - total, extra);
+        return total + extra <= limit;
     }
 
-    private boolean crowded(long freed, long extra) {
-        return extra > 0 && freed < extra && space.applyAsLong(folder) < Store.KEEP_FREE;
+    /** What videos take up now, with the one that is being downloaded. */
+    synchronized long taken() {
+        File[] parts = folder == null ? null : folder.listFiles((parent, name) -> name.endsWith(PART));
+        long bytes = total;
+        if (parts != null) for (File part : parts) bytes += part.length();
+        return bytes;
     }
 
     /** Whether this display has no room for more videos. */

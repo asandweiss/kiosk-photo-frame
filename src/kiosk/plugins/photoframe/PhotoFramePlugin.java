@@ -882,22 +882,32 @@ public class PhotoFramePlugin implements KioskPlugin {
         }
     }
 
+    /** Enough to go on with when the display has nothing to spare: a few slides ahead. Tests make them smaller. */
+    long leastPhotos = 40L * 1024 * 1024, leastVideos = 80L * 1024 * 1024;
+
+    /** Where this plugin may save, or null. */
+    private File folder() {
+        try {
+            PluginHost h = host;
+            return h == null ? null : new File(h.dataDirectory());
+        } catch (RuntimeException | LinkageError unavailable) {
+            // The slideshow works without saving.
+            return null;
+        }
+    }
+
     private void prepareStore(Config c) {
         if (store == null) {
-            File folder = null;
-            try {
-                PluginHost h = host;
-                if (h != null) folder = new File(h.dataDirectory());
-            } catch (RuntimeException | LinkageError unavailable) {
-                // The slideshow works without saving.
-            }
+            File folder = folder();
             store = new Store(folder, space);
             videos.space = space;
             deck.again(store::again);
             videos.open(folder);
         }
-        store.limit(c.storage);
-        videos.limit(c.videoStorage);
+        // Both share what the display can spare. Videos get most of it, because they take longer to download again.
+        long spare = folder() == null ? Long.MAX_VALUE / 4 : space.applyAsLong(folder()) + store.bytes() + videos.taken() - Store.KEEP_FREE;
+        store.limit(Math.min(c.storage, Math.max(leastPhotos, spare / 3)));
+        videos.limit(Math.min(c.videoStorage, Math.max(leastVideos, spare - spare / 3)));
         stage.videos(c.videos ? photo -> videos.file(photo.id) : photo -> null);
     }
 

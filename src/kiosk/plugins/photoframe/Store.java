@@ -33,8 +33,8 @@ import java.util.regex.Pattern;
  * slideshow just downloads again. Worker thread only.
  */
 final class Store {
-    /** The display's own space. Below this much, a new photo or video takes the place of older ones instead of adding to them. */
-    static final long KEEP_FREE = 250L * 1024 * 1024;
+    /** What photos and videos together leave free, so that the kiosk can still install its updates. */
+    static final long KEEP_FREE = 500L * 1024 * 1024;
     /** Nothing is saved, not even for a moment, that leaves less than this. */
     static final long LEAST_FREE = 100L * 1024 * 1024;
     private static final Pattern NAME = Pattern.compile("(" + Album.ID + ")\\.(\\d{1,5})x(\\d{1,5})\\.photo");
@@ -149,12 +149,8 @@ final class Store {
     void write(String id, int width, int height, byte[] image) {
         if (photos == null || limit <= 0 || image.length > limit || !Album.ID.matcher(id).matches()) return;
         remove(id);
-        long before = total;
         trim(image.length);
-        // Short of space, the ones shown longest ago make way for exactly this one.
-        while (space.applyAsLong(photos) - image.length < KEEP_FREE && before - total < image.length && !saved.isEmpty()) remove(saved.keySet().iterator().next());
-        long left = space.applyAsLong(photos) - image.length;
-        if (left < LEAST_FREE || left < KEEP_FREE && before - total < image.length) return;
+        if (space.applyAsLong(photos) - image.length < LEAST_FREE) return;
         File file = new File(photos, id + "." + width + "x" + height + ".photo");
         if (replace(file, image)) add(id, new Saved(file, width, height, image.length));
     }
