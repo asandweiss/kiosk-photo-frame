@@ -163,19 +163,22 @@ final class FrameLifeTest {
             String[] items = new String[80];
             for (int i = 0; i < 80; i++) items[i] = FrameTest.item("N" + i + "x", 4000, 3000, FrameTest.date(2020, 3, 1 + i % 20, 5), i % 4 == 0 ? ",{\"76647426\":[9000]}" : "");
             net.items = items;
-            File films = new File(dir, "videos");
-            java.util.concurrent.atomic.AtomicBoolean full = new java.util.concurrent.atomic.AtomicBoolean();
+            File films = new File(dir, "videos"), stills = new File(dir, "photos");
+            // What is saved takes from the space there is, of which 40 KB may be used: 13 KB for photos and 27 KB for videos.
             java.util.function.ToLongFunction<File> space = folder -> {
-                File[] files = films.listFiles((d, name) -> name.endsWith(".mp4"));
-                // Once full it stays full, whatever is deleted here.
-                if (files != null && files.length >= 6) full.set(true);
-                return full.get() ? Store.KEEP_FREE - 1000 : Store.KEEP_FREE + 100_000_000L;
+                long used = 0;
+                for (File in : new File[] {films, stills}) {
+                    File[] files = in.listFiles();
+                    if (files != null) for (File file : files) used += file.length();
+                }
+                return Store.KEEP_FREE + 40_000 - used;
             };
             Set<String> seen = new HashSet<>();
             for (int start = 0; start < 2; start++) {
                 Host host = new Host(dir);
                 PhotoFramePlugin plugin = plugin(net, new AtomicLong());
                 plugin.space = space;
+                plugin.leastPhotos = plugin.leastVideos = 0;
                 Map<String, Object> settings = settings();
                 settings.put("videoShare", "1 in 3");
                 plugin.start(host, settings);
@@ -191,7 +194,9 @@ final class FrameLifeTest {
                     next(plugin, screen, "next");
                 }
                 FrameTest.check(seen.size() >= (start == 0 ? 10 : 18), "Start " + start + ": only " + seen.size() + " of 20 videos came up. " + host.status);
-                FrameTest.check(films.listFiles().length <= 8, "Old videos made way: " + films.listFiles().length);
+                FrameTest.await(plugin::idle, "Settled");
+                FrameTest.check(films.listFiles().length <= 6 && films.listFiles().length > 1, "Old videos made way: " + films.listFiles().length);
+                FrameTest.check(space.applyAsLong(dir) >= Store.KEEP_FREE - 5000, "Room is left for updates: " + (space.applyAsLong(dir) - Store.KEEP_FREE));
                 plugin.stop();
             }
         } finally {
